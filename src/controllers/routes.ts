@@ -15,6 +15,7 @@ import { WidgetOptionsSchema } from '../ports/transak'
 import { GlobalContext } from '../types'
 import { getAccountsHandler } from './handlers/accounts-handler'
 import { getActivityHandler } from './handlers/activity-handler'
+import { getBannedNftsHandler } from './handlers/banned-nfts-handler'
 import { getBidsHandler } from './handlers/bids-handler'
 import { getCancelledTradesHandler } from './handlers/cancelled-trades-handler'
 import { createCatalogHandler } from './handlers/catalog-handler'
@@ -279,6 +280,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.get('/v1/users/:address/emotes/grouped', getUserGroupedEmotesHandler)
   router.get('/v1/users/:address/names', getUserNamesHandler)
   router.get('/v1/users/:address/names/names-only', getUserNamesOnlyHandler)
+  router.get('/v1/nfts/banned', getBannedNftsHandler)
 
   setupFavoritesRouter(router, { components })
 

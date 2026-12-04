@@ -34,6 +34,7 @@ import {
   InvalidTradeSignatureError,
   DeprecatedMarketplaceContractError,
   InvalidTradeStructureError,
+  BannedNFTTradeError,
   TradeAlreadyExpiredError,
   TradeEffectiveAfterExpirationError,
   TradeNotFoundError
@@ -164,6 +165,45 @@ describe('when adding a new trade', () => {
     })
     it('should throw a TradeEffectiveAfterExpirationError', async () => {
       await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new TradeEffectiveAfterExpirationError())
+    })
+  })
+
+  describe('when the trade asks for a banned NFT', () => {
+    beforeEach(() => {
+      mockTrade.received = [
+        {
+          assetType: TradeAssetType.ERC721,
+          contractAddress: '0xF87E31492Faf9A91B02Ee0dEAAd50d51d56D5d4d',
+          tokenId: '115792089237316195423570985008687907802567911994420732983414767500579666133014',
+          extra: '0x',
+          beneficiary: '0x9876543210'
+        }
+      ]
+    })
+
+    it('should throw a BannedNFTTradeError', async () => {
+      await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new BannedNFTTradeError())
+    })
+  })
+
+  describe('when the trade lists a banned NFT', () => {
+    beforeEach(() => {
+      mockTrade.type = TradeType.PUBLIC_NFT_ORDER
+      mockTrade.sent = [
+        {
+          assetType: TradeAssetType.ERC721,
+          contractAddress: '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d',
+          tokenId: '115792089237316195423570985008687907802567911994420732983414767500579666133014',
+          extra: '0x'
+        }
+      ]
+      mockTrade.received = [
+        { assetType: TradeAssetType.ERC20, contractAddress: '0xabcdef', amount: '2', extra: '0x', beneficiary: '0x9876543210' }
+      ]
+    })
+
+    it('should throw a BannedNFTTradeError', async () => {
+      await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new BannedNFTTradeError())
     })
   })
 

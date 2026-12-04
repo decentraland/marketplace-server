@@ -19,7 +19,8 @@ import {
   DuplicateNFTOrderError,
   DuplicateItemOrderError,
   InvalidEstateTrade,
-  EstateContractNotFoundForChainId
+  EstateContractNotFoundForChainId,
+  BannedNFTTradeError
 } from '../../ports/trades/errors'
 import { HTTPResponse, HandlerContextWithPath, StatusCode } from '../../types'
 
@@ -92,6 +93,16 @@ export async function addTradeHandler(
     ) {
       return {
         status: StatusCode.BAD_REQUEST,
+        body: {
+          ok: false,
+          message: e.message
+        }
+      }
+    }
+
+    if (e instanceof BannedNFTTradeError) {
+      return {
+        status: StatusCode.FORBIDDEN,
         body: {
           ok: false,
           message: e.message

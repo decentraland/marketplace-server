@@ -1,4 +1,5 @@
 import SQL, { SQLStatement } from 'sql-template-strings'
+import { BANNED_NFT_CONTRACT_TOKEN_KEYS } from '../../logic/banned-nfts'
 import { ItemFilters, SortOptions } from './types'
 
 /**
@@ -58,6 +59,7 @@ export function getWearablesByOwnerQuery(owner: string, first: number, skip: num
     LEFT JOIN squid_marketplace.wearable wearable on metadata.wearable_id = wearable.id
     LEFT JOIN squid_marketplace.item item on nft.item_id = item.id
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type IN ('wearable_v1', 'wearable_v2', 'smart_wearable_v1')
     ORDER BY nft.created_at DESC
     LIMIT ${first}
@@ -73,6 +75,7 @@ export function getWearablesByOwnerCountQuery(owner: string): SQLStatement {
     SELECT COUNT(*) as total
     FROM squid_marketplace.nft nft
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type IN ('wearable_v1', 'wearable_v2', 'smart_wearable_v1')
   `
 }
@@ -85,6 +88,7 @@ export function getWearablesByOwnerUniqueItemsCountQuery(owner: string): SQLStat
     SELECT COUNT(DISTINCT nft.item_id) as total_items
     FROM squid_marketplace.nft nft
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type IN ('wearable_v1', 'wearable_v2', 'smart_wearable_v1')
   `
 }
@@ -105,6 +109,7 @@ export function getOwnedWearablesUrnAndTokenIdQuery(owner: string, first: number
       nft.token_id::text as token_id
     FROM squid_marketplace.nft nft
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type IN ('wearable_v1', 'wearable_v2', 'smart_wearable_v1')
     ORDER BY nft.created_at DESC
     LIMIT ${first}
@@ -145,6 +150,7 @@ export function getEmotesByOwnerQuery(owner: string, first: number, skip: number
     LEFT JOIN squid_marketplace.emote emote on nft.item_id = emote.id
     LEFT JOIN squid_marketplace.item item on nft.item_id = item.id
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type = 'emote_v1'
     ORDER BY nft.created_at DESC
     LIMIT ${first}
@@ -160,6 +166,7 @@ export function getEmotesByOwnerCountQuery(owner: string): SQLStatement {
     SELECT COUNT(*) as total
     FROM squid_marketplace.nft nft
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type = 'emote_v1'
   `
 }
@@ -172,6 +179,7 @@ export function getEmotesByOwnerUniqueItemsCountQuery(owner: string): SQLStateme
     SELECT COUNT(DISTINCT nft.item_id) as total_items
     FROM squid_marketplace.nft nft
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type = 'emote_v1'
   `
 }
@@ -192,6 +200,7 @@ export function getOwnedEmotesUrnAndTokenIdQuery(owner: string, first: number, s
       nft.token_id::text as token_id
     FROM squid_marketplace.nft nft
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type = 'emote_v1'
     ORDER BY nft.created_at DESC
     LIMIT ${first}
@@ -228,6 +237,7 @@ export function getNamesByOwnerQuery(owner: string, first: number, skip: number)
     LEFT JOIN squid_marketplace.ens ens on ens.id = nft.ens_id
     LEFT JOIN squid_marketplace.order orders on orders.id = nft.active_order_id
     WHERE owner_address = ${owner.toLowerCase()}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.category = 'ens'
     ORDER BY nft.id ASC
     LIMIT ${first}
@@ -243,6 +253,7 @@ export function getNamesByOwnerCountQuery(owner: string): SQLStatement {
     SELECT COUNT(*) as total
     FROM squid_marketplace.nft nft
     WHERE owner_address = ${owner.toLowerCase()}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.category = 'ens'
   `
 }
@@ -263,6 +274,7 @@ export function getOwnedNamesOnlyQuery(owner: string, first: number, skip: numbe
     FROM squid_marketplace.nft nft
     LEFT JOIN squid_marketplace.ens ens on ens.id = nft.ens_id
     WHERE owner_address = ${owner.toLowerCase()}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.category = 'ens'
     ORDER BY nft.id ASC
     LIMIT ${first}
@@ -324,6 +336,7 @@ export function getGroupedWearablesByOwnerQuery(
       LEFT JOIN squid_marketplace.wearable wearable on metadata.wearable_id = wearable.id
       LEFT JOIN squid_marketplace.item item on nft.item_id = item.id
       WHERE owner_address = ${owner}
+        AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
   `
 
   // Add optional item type filter
@@ -389,6 +402,7 @@ export function getGroupedWearablesByOwnerCountQuery(owner: string, filters?: It
     LEFT JOIN squid_marketplace.metadata metadata on nft.metadata_id = metadata.id
     LEFT JOIN squid_marketplace.wearable wearable on metadata.wearable_id = wearable.id
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
   `
 
   // Add optional category filter
@@ -477,6 +491,7 @@ export function getGroupedEmotesByOwnerQuery(
       LEFT JOIN squid_marketplace.emote emote on nft.item_id = emote.id
       LEFT JOIN squid_marketplace.item item on nft.item_id = item.id
       WHERE owner_address = ${owner}
+        AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
         AND nft.item_type = 'emote_v1'
   `
 
@@ -526,6 +541,7 @@ export function getGroupedEmotesByOwnerCountQuery(owner: string, filters?: ItemF
     FROM squid_marketplace.nft nft
     LEFT JOIN squid_marketplace.emote emote on nft.item_id = emote.id
     WHERE owner_address = ${owner}
+      AND (nft.contract_address || ':' || nft.token_id::text) <> ALL(${BANNED_NFT_CONTRACT_TOKEN_KEYS}::text[])
       AND nft.item_type = 'emote_v1'
   `
 

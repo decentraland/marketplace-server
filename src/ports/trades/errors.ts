@@ -54,6 +54,12 @@ export class InvalidTradeSignatureError extends Error {
   }
 }
 
+export class BannedNFTTradeError extends Error {
+  constructor() {
+    super('This item cannot be traded')
+  }
+}
+
 export class InvalidOwnerError extends Error {
   constructor() {
     super('Invalid owner')
