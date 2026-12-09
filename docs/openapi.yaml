@@ -844,7 +844,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: Forbidden - invalid metadata
+          description: Forbidden - invalid metadata, or the trade lists or bids on a banned NFT (see `/v1/nfts/banned`)
           content:
             application/json:
               schema:
@@ -1664,6 +1664,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/nfts/banned:
+    get:
+      tags:
+        - NFTs
+      summary: List the NFTs the marketplace has banned
+      description: |
+        Returns every NFT the marketplace refuses to trade and leaves out of its holder's collection: NFTs reported as
+        stolen, and NFTs bought with credits whose card payment was charged back.
+
+        Listings and bids on these NFTs are refused with a 403, and the `/v1/users/{address}/...` endpoints leave
+        them out. A service that reads ownership from elsewhere can use this list to apply the same rule.
+      operationId: getBannedNfts
+      security: []
+      responses:
+        '200':
+          description: Every banned NFT, with its token id in decimal
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        chainId:
+                          type: integer
+                          example: 137
+                        contractAddress:
+                          type: string
+                          example: '0x10a078868e6d8c21e1eb40d99ed0fae88dddaacb'
+                        tokenId:
+                          type: string
+                          example: '185'
+                  total:
+                    type: integer
+                    example: 1516
   /v1/contracts:
     get:
       tags:

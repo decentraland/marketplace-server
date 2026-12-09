@@ -1,6 +1,7 @@
 import SQL from 'sql-template-strings'
 import { Event, Trade, TradeAsset, TradeAssetDirection, TradeAssetType, TradeCreation, TradeType } from '@dcl/schemas'
 import { fromDbTradeAndDBTradeAssetWithValueListToTrade } from '../../adapters/trades/trades'
+import { tradeInvolvesBannedNFT } from '../../logic/banned-nfts'
 import { isErrorWithMessage } from '../../logic/errors'
 import {
   flushTradesMaterializedViewIfDirty,
@@ -20,7 +21,8 @@ import {
   EventNotGeneratedError,
   TradeNotFoundBySignatureError,
   InvalidOwnerError,
-  InvalidEstateTrade
+  InvalidEstateTrade,
+  BannedNFTTradeError
 } from './errors'
 import {
   getInsertTradeAssetQuery,
@@ -162,6 +164,11 @@ export function createTradesComponent(
 
     if (trade.signer.toLowerCase() !== signer.toLowerCase()) {
       throw new InvalidTradeSignerError()
+    }
+
+    // Listing or bidding on a banned NFT would let whoever holds it cash it out through us.
+    if (tradeInvolvesBannedNFT(trade)) {
+      throw new BannedNFTTradeError()
     }
 
     // validate trade type

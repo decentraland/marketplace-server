@@ -15,6 +15,7 @@ import {
   InvalidTradeSignatureError,
   DeprecatedMarketplaceContractError,
   InvalidTradeStructureError,
+  BannedNFTTradeError,
   TradeAlreadyExpiredError,
   TradeEffectiveAfterExpirationError,
   TradeNotFoundBySignatureError,
@@ -109,6 +110,7 @@ describe('when handling the creation of a new trade', () => {
         error: new EstateContractNotFoundForChainId(ChainId.AVALANCHE_MAINNET),
         code: StatusCode.BAD_REQUEST
       },
+      { errorName: 'BannedNFTTradeError', error: new BannedNFTTradeError(), code: StatusCode.FORBIDDEN },
       { errorName: 'DuplicatedBidError', error: new DuplicatedBidError(), code: StatusCode.CONFLICT },
       { errorName: 'DuplicateNFTOrderError', error: new DuplicateNFTOrderError(), code: StatusCode.CONFLICT },
       { errorName: 'DuplicateItemOrderError', error: new DuplicateItemOrderError(), code: StatusCode.CONFLICT }
