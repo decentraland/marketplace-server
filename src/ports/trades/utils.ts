@@ -29,9 +29,10 @@ import {
   EstateContractNotFoundForChainId,
   InvalidCollectionItemCreatorError,
   InvalidTradePriceAssetError,
-  InvalidTradeStructureError
+  InvalidTradeStructureError,
+  NFTNotIndexedError
 } from './errors'
-import { getOpenItemOrderQuery, getOpenNFTOrderQuery } from './queries'
+import { getIndexedNFTQuery, getOpenItemOrderQuery, getOpenNFTOrderQuery } from './queries'
 import { TradeEvent } from './types'
 
 export function isERC20TradeAsset(asset: TradeAsset): asset is ERC20TradeAsset {
@@ -156,9 +157,14 @@ export async function validateTradeByType(trade: TradeCreation, client: IPgCompo
         throw new InvalidTradePriceAssetError()
       }
 
-      const duplicateOrder = await client.query(
-        getOpenNFTOrderQuery(trade.sent[0].contractAddress, (trade.sent[0] as ERC721TradeAsset).tokenId, trade.network)
-      )
+      // The marketplace lists the NFTs its indexer follows.
+      const { contractAddress, tokenId } = sent[0] as ERC721TradeAsset
+      const indexedNFT = await client.query(getIndexedNFTQuery(contractAddress, tokenId, trade.network))
+      if (!indexedNFT.rowCount) {
+        throw new NFTNotIndexedError()
+      }
+
+      const duplicateOrder = await client.query(getOpenNFTOrderQuery(contractAddress, tokenId, trade.network))
 
       if (duplicateOrder.rowCount > 0) {
         throw new DuplicateNFTOrderError()

@@ -1,9 +1,19 @@
 import { keccak256 } from 'ethers'
 import SQL, { SQLStatement } from 'sql-template-strings'
-import { TradeAsset, ListingStatus, TradeAssetType, TradeAssetWithBeneficiary, TradeCreation, TradeType, NFTFilters } from '@dcl/schemas'
+import {
+  Network,
+  TradeAsset,
+  ListingStatus,
+  TradeAssetType,
+  TradeAssetWithBeneficiary,
+  TradeCreation,
+  TradeType,
+  NFTFilters
+} from '@dcl/schemas'
 import { MARKETPLACE_SQUID_SCHEMA } from '../../constants'
 import { TRADES_MV_NAME } from '../../logic/trades/materialized-view'
 import { squidTradesNetwork } from '../../logic/trades/squid'
+import { getDBNetworks } from '../../utils'
 
 export function getTradeAssetsWithValuesQuery(customWhere?: SQLStatement) {
   // NOTE: select the trade asset's columns EXPLICITLY (never `ta.*`). `marketplace.trades` and
@@ -234,6 +244,15 @@ export function getOpenItemOrderQuery(contractAddress: string, itemId: string, n
     .append(SQL` AND (item_order_trades.assets -> 'sent' ->> 'contract_address') = ${contractAddress}`)
     .append(SQL` AND (item_order_trades.assets -> 'sent' ->> 'item_id') = ${itemId}`)
     .append(SQL` LIMIT 1`)
+}
+
+// Only whether the NFT is indexed: who owns it is checked on chain, since the index can trail a transfer.
+export function getIndexedNFTQuery(contractAddress: string, tokenId: string, network: Network): SQLStatement {
+  return SQL`SELECT 1 FROM `.append(MARKETPLACE_SQUID_SCHEMA).append(SQL`.nft
+    WHERE contract_address = ${contractAddress.toLowerCase()}
+      AND token_id = ${tokenId}::numeric
+      AND network = ANY(${getDBNetworks(network)})
+    LIMIT 1`)
 }
 
 export function getOpenNFTOrderQuery(contractAddress: string, tokenId: string, network: string): SQLStatement {

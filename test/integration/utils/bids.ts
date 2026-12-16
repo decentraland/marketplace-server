@@ -1,6 +1,7 @@
 import { Authenticator } from '@dcl/crypto'
-import { ChainId, Network, TradeAssetType, TradeCreation, TradeType } from '@dcl/schemas'
+import { Network, TradeAssetType, TradeCreation, TradeType } from '@dcl/schemas'
 import { ContractName, getContract } from 'decentraland-transactions'
+import { getNetworkChainId } from '../../../src/logic/chainIds'
 import { TestComponents } from '../../../src/types'
 import { getSignedFetchRequest } from '../../utils'
 
@@ -21,6 +22,8 @@ export async function createBidViaAPI(
 ): Promise<CreateBidViaAPIResult> {
   const { localFetch } = components
   const { contractAddress, price, network = Network.ETHEREUM } = options
+  // Signed on the chain the marketplace serves for the network, as the trades component requires.
+  const chainId = getNetworkChainId(network)
 
   const signedRequest = await getSignedFetchRequest('POST', '/v1/trades', {
     intent: 'dcl:create-trade',
@@ -52,7 +55,7 @@ export async function createBidViaAPI(
   const bid: TradeCreation = {
     signature: Authenticator.createSignature(signedRequest.identity.realAccount, Math.random().toString()),
     signer,
-    chainId: 1,
+    chainId,
     type: TradeType.BID,
     checks: {
       effective: Date.now(),
@@ -68,7 +71,7 @@ export async function createBidViaAPI(
     sent: [
       {
         assetType: TradeAssetType.ERC20,
-        contractAddress: getContract(ContractName.MANAToken, ChainId.ETHEREUM_MAINNET).address,
+        contractAddress: getContract(ContractName.MANAToken, chainId).address,
         extra: '0x',
         amount: price
       }

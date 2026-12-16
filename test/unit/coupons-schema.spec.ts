@@ -75,4 +75,16 @@ describe('when validating what a creator posts as a coupon', () => {
       expect(validate(body({}, { signature: 'not-a-signature' }))).toBe(false)
     })
   })
+
+  describe.each([3000000, 3000000000, Number.MAX_SAFE_INTEGER])('and the creator caps the coupon at %d uses', uses => {
+    it('should accept it, whatever the limit of a trade is', () => {
+      expect(validate(body({ uses }))).toBe(true)
+    })
+  })
+
+  describe('and the coupon has no uses', () => {
+    it('should refuse it', () => {
+      expect(validate(body({ uses: 0 }))).toBe(false)
+    })
+  })
 })

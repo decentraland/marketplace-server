@@ -25,10 +25,12 @@ import { getNftByTokenIdQuery } from '../../src/ports/nfts/queries'
 import { DBNFT } from '../../src/ports/nfts/types'
 import { TradeEvent } from '../../src/ports/trades'
 import {
+  DuplicateNFTOrderError,
   EstateContractNotFoundForChainId,
   InvalidCollectionItemCreatorError,
   InvalidTradePriceAssetError,
-  InvalidTradeStructureError
+  InvalidTradeStructureError,
+  NFTNotIndexedError
 } from '../../src/ports/trades/errors'
 import { getNotificationEventForTrade, isValidEstateTrade, validateTradeByType } from '../../src/ports/trades/utils'
 import { SquidNetwork } from '../../src/types'
@@ -703,6 +705,7 @@ describe('when validating trade by type', () => {
             extra: '0x'
           }
         ]
+        queryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{}] })
       })
 
       it('should return true', () => {
@@ -757,10 +760,54 @@ describe('when validating trade by type', () => {
             extra: '0x'
           }
         ]
+        queryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{}] })
       })
 
       it('should return true', () => {
         return expect(validateTradeByType(trade, pgClient)).resolves.toBe(true)
+      })
+    })
+
+    describe('and the trade is well formed', () => {
+      beforeEach(() => {
+        trade.received = [
+          {
+            assetType: TradeAssetType.ERC20,
+            contractAddress: manaAddress,
+            amount: '100',
+            extra: '0x',
+            beneficiary: '0x123'
+          }
+        ]
+
+        trade.sent = [
+          {
+            assetType: TradeAssetType.ERC721,
+            contractAddress: '0x9d32aac179153a991e832550d9f96441ea27763a',
+            tokenId: '100',
+            extra: '0x'
+          }
+        ]
+      })
+
+      describe('and the sent NFT is not indexed', () => {
+        beforeEach(() => {
+          queryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] })
+        })
+
+        it('should throw an NFTNotIndexed error', () => {
+          return expect(validateTradeByType(trade, pgClient)).rejects.toEqual(new NFTNotIndexedError())
+        })
+      })
+
+      describe('and the sent NFT is indexed but already has an open order', () => {
+        beforeEach(() => {
+          queryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{}] }).mockResolvedValueOnce({ rowCount: 1, rows: [{}] })
+        })
+
+        it('should throw a DuplicateNFTOrder error', () => {
+          return expect(validateTradeByType(trade, pgClient)).rejects.toEqual(new DuplicateNFTOrderError())
+        })
       })
     })
   })

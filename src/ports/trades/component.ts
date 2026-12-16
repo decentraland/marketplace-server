@@ -1,6 +1,7 @@
 import SQL from 'sql-template-strings'
 import { Event, Trade, TradeAsset, TradeAssetDirection, TradeAssetType, TradeCreation, TradeType } from '@dcl/schemas'
 import { fromDbTradeAndDBTradeAssetWithValueListToTrade } from '../../adapters/trades/trades'
+import { getNetworkChainId, getNetworkOfChainId } from '../../logic/chainIds'
 import { isErrorWithMessage } from '../../logic/errors'
 import {
   flushTradesMaterializedViewIfDirty,
@@ -16,6 +17,8 @@ import {
   TradeEffectiveAfterExpirationError,
   InvalidTradeStructureError,
   InvalidTradeSignerError,
+  InvalidTradeNetworkError,
+  TradeChainNotServedError,
   TradeNotFoundError,
   EventNotGeneratedError,
   TradeNotFoundBySignatureError,
@@ -162,6 +165,17 @@ export function createTradesComponent(
 
     if (trade.signer.toLowerCase() !== signer.toLowerCase()) {
       throw new InvalidTradeSignerError()
+    }
+
+    // An unknown chain or network matches nothing.
+    if (getNetworkOfChainId(trade.chainId) !== trade.network) {
+      throw new InvalidTradeNetworkError()
+    }
+
+    // Each environment serves one chain per network (ETHEREUM_CHAIN_ID, POLYGON_CHAIN_ID): mainnet and
+    // Polygon in production, Sepolia and Amoy in development.
+    if (trade.chainId !== getNetworkChainId(trade.network)) {
+      throw new TradeChainNotServedError()
     }
 
     // validate trade type

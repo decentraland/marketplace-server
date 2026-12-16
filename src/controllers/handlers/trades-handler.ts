@@ -11,6 +11,10 @@ import {
   InvalidTradeSignatureError,
   DeprecatedMarketplaceContractError,
   InvalidTradeSignerError,
+  InvalidOwnerError,
+  InvalidTradeNetworkError,
+  NFTNotIndexedError,
+  TradeChainNotServedError,
   InvalidTradeStructureError,
   TradeAlreadyExpiredError,
   TradeEffectiveAfterExpirationError,
@@ -86,6 +90,10 @@ export async function addTradeHandler(
       e instanceof InvalidTradeSignatureError ||
       e instanceof DeprecatedMarketplaceContractError ||
       e instanceof InvalidTradeSignerError ||
+      e instanceof InvalidOwnerError ||
+      e instanceof NFTNotIndexedError ||
+      e instanceof InvalidTradeNetworkError ||
+      e instanceof TradeChainNotServedError ||
       e instanceof InvalidECDSASignatureError ||
       e instanceof InvalidEstateTrade ||
       e instanceof EstateContractNotFoundForChainId
