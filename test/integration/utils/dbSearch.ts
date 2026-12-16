@@ -173,7 +173,7 @@ export async function createSearchNativeTrade(
     const trade = await client.query(`
       INSERT INTO marketplace.trades (signature, hashed_signature, signer, type, network, chain_id, checks, expires_at, effective_since)
       VALUES (
-        '${signature}', '${signature}', '${owner.toLowerCase()}', '${type}', 'matic', 80002,
+        '${signature}', '${signature}', '${owner.toLowerCase()}', '${type}', 'MATIC', 80002,
         '{"uses": 1, "effective": ${Date.now()}, "expiration": ${
       Date.now() + 86400000
     }, "allowedRoot": "0x", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "externalChecks": [], "salt": "0x"}',

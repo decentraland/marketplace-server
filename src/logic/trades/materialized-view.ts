@@ -1,12 +1,10 @@
+import SQL from 'sql-template-strings'
 import { IPgComponent } from '@dcl/pg-component'
 import { MARKETPLACE_SQUID_SCHEMA } from '../../constants'
 import { squidTradesNetwork } from './squid'
 
 export const TRADES_MV_NAME = 'mv_trades'
-// Minimum time between materialized view refreshes. Writes on the source tables
-// only pay a refresh when this interval has elapsed; refreshing on every statement
-// starved the squid indexers (each nft/item statement paid a full CONCURRENTLY
-// refresh, ~2s of temp-file I/O).
+// Minimum time between refreshes of the materialized view, each ~2s of temp-file I/O.
 export const TRADES_MV_REFRESH_INTERVAL_SECONDS = 30
 
 /**
@@ -28,7 +26,11 @@ export const TRADES_MV_CREATE_SQL = `
           AND nft.token_id = erc721_asset.token_id::numeric
           WHERE t.type IN ('public_item_order', 'public_nft_order')
           GROUP BY t.id
-          HAVING bool_and(ta.direction != 'sent' OR nft.owner_address = t.signer)
+          HAVING bool_and(
+              ta.direction != 'sent'
+              OR t.type = 'public_item_order'
+              OR COALESCE(nft.owner_address = t.signer, false)
+          )
       )
       SELECT
           t.id,
@@ -276,46 +278,40 @@ export const TRADES_MV_INDEX_SQLS: string[] = [
 
 // --- App-owned refresh "gate" objects (state row + `dirty` column + refresh function) ------------
 // These are the only pieces of the materialized-view setup the runtime code depends on at request
-// time: every trigger calls refresh_trades_mv(), and the app-side trailing flush + the trigger both
-// read/write mv_trades_refresh_state.dirty. They touch ONLY objects the app DB user owns, so they can
+// time: every trigger calls refresh_trades_mv(), which marks mv_trades_refresh_state dirty, and the
+// background flush reads and clears it. They touch ONLY objects the app DB user owns, so they can
 // always be applied — unlike the full recreate below, which drops/recreates the view + triggers on
 // squid-owned tables and can fail for a least-privilege runtime user. Kept as shared constants so
 // ensureTradesRefreshGate and recreateTradesMaterializedView never drift.
-const REFRESH_STATE_TABLE_SQL = `
+export const REFRESH_STATE_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS marketplace.mv_trades_refresh_state (
     id boolean PRIMARY KEY DEFAULT true CHECK (id),
     last_refresh timestamptz NOT NULL DEFAULT '-infinity',
-    dirty boolean NOT NULL DEFAULT false
+    dirty boolean NOT NULL DEFAULT false,
+    refreshing boolean NOT NULL DEFAULT false
   );
 `
-// Add the column on already-provisioned databases where the table predates it.
-const REFRESH_STATE_DIRTY_COLUMN_SQL =
-  'ALTER TABLE marketplace.mv_trades_refresh_state ADD COLUMN IF NOT EXISTS dirty boolean NOT NULL DEFAULT false'
-const REFRESH_STATE_ROW_SQL = 'INSERT INTO marketplace.mv_trades_refresh_state (id) VALUES (true) ON CONFLICT (id) DO NOTHING'
+// Add the columns on already-provisioned databases where the table predates them.
+export const REFRESH_STATE_COLUMNS_SQL = `
+  ALTER TABLE marketplace.mv_trades_refresh_state
+    ADD COLUMN IF NOT EXISTS dirty boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS refreshing boolean NOT NULL DEFAULT false
+`
+export const REFRESH_STATE_ROW_SQL = 'INSERT INTO marketplace.mv_trades_refresh_state (id) VALUES (true) ON CONFLICT (id) DO NOTHING'
 // CREATE OR REPLACE (not DROP + CREATE): replacing the body in place keeps the existing triggers
 // attached, so this never needs to drop triggers on squid-owned tables the app user cannot touch.
-const REFRESH_FUNCTION_SQL = `
+//
+// A write only marks the view dirty. The refresh runs in the background (flushTradesMaterializedViewIfDirty),
+// so the squids and POST /v1/trades neither wait for it nor depend on its result.
+export const REFRESH_FUNCTION_SQL = `
   CREATE OR REPLACE FUNCTION refresh_trades_mv()
       RETURNS TRIGGER
       LANGUAGE plpgsql
       AS $$
       BEGIN
-      UPDATE marketplace.mv_trades_refresh_state s
-         SET last_refresh = clock_timestamp(), dirty = false
-        FROM (
-          SELECT id FROM marketplace.mv_trades_refresh_state
-           WHERE last_refresh < now() - interval '${TRADES_MV_REFRESH_INTERVAL_SECONDS} seconds'
-           FOR UPDATE SKIP LOCKED
-        ) gate
-       WHERE s.id = gate.id;
-
-      IF FOUND THEN
-        REFRESH MATERIALIZED VIEW CONCURRENTLY marketplace.${TRADES_MV_NAME};
-      ELSE
-        UPDATE marketplace.mv_trades_refresh_state
-           SET dirty = true
-         WHERE id = true;
-      END IF;
+      UPDATE marketplace.mv_trades_refresh_state
+         SET dirty = true
+       WHERE id = true;
 
       RETURN NULL;
   END;
@@ -337,7 +333,7 @@ export async function ensureTradesRefreshGate(db: IPgComponent) {
   try {
     await client.query('BEGIN')
     await client.query(REFRESH_STATE_TABLE_SQL)
-    await client.query(REFRESH_STATE_DIRTY_COLUMN_SQL)
+    await client.query(REFRESH_STATE_COLUMNS_SQL)
     await client.query(REFRESH_STATE_ROW_SQL)
     await client.query(REFRESH_FUNCTION_SQL)
     // Best-effort: the state row is read/updated by the trigger running as the writing role. Guarded
@@ -426,7 +422,7 @@ export async function recreateTradesMaterializedView(db: IPgComponent) {
     // which already applied these in its own committed transaction; re-run here so a fully-privileged
     // recreate keeps a single source of truth). Idempotent.
     await client.query(REFRESH_STATE_TABLE_SQL)
-    await client.query(REFRESH_STATE_DIRTY_COLUMN_SQL)
+    await client.query(REFRESH_STATE_COLUMNS_SQL)
     await client.query(REFRESH_STATE_ROW_SQL)
     // Trigger functions run as whoever performs the write; every such role is a member of
     // mv_trades_owner, so that role is the right audience for the gate.
@@ -531,47 +527,43 @@ export async function recreateTradesMaterializedView(db: IPgComponent) {
   }
 }
 
-// Trailing flush for the leading-edge debounce in refresh_trades_mv(). Writes that
-// arrive while the gate is closed only mark the state row `dirty`; nothing refreshes
-// the view for them until this runs. Intended to be invoked on an interval (~every
-// TRADES_MV_REFRESH_INTERVAL_SECONDS) so any debounced change is reflected within one
-// interval instead of waiting indefinitely for the next unrelated trigger.
-//
-// The claim UPDATE is the same atomic gate the trigger uses: it only proceeds when
-// the row is `dirty` AND the debounce interval has elapsed, and it clears `dirty` +
-// stamps last_refresh in one statement (FOR UPDATE SKIP LOCKED). That prevents two
-// flushers, or a flusher racing a trigger, from both refreshing, and it re-closes the
-// debounce gate so the concurrent trigger path stays quiet. As with the trigger, any
-// write committing after the REFRESH snapshot re-sets `dirty` and is caught next tick.
-// Returns true when it performed a REFRESH, false when there was nothing to flush.
-export async function flushTradesMaterializedViewIfDirty(db: IPgComponent): Promise<boolean> {
-  const claim = await db.query<{ id: boolean }>(`
+/**
+ * Claims the refresh when `due` holds, refreshes the view and records that it finished.
+ *
+ * The claim moves the pending work from `dirty` to `refreshing` in one statement that commits before the REFRESH
+ * takes its snapshot: a write that commits after that snapshot marks `dirty` again and is caught by a later call.
+ * `refreshing` is cleared only by the claim that finished, told apart by its last_refresh. If the REFRESH fails or
+ * its process dies, it stays set and the next periodic call after the interval takes the work over.
+ */
+async function claimAndRefresh(db: IPgComponent, due: string): Promise<boolean> {
+  const claim = await db.query<{ claimed_at: string }>(`
     UPDATE marketplace.mv_trades_refresh_state s
-       SET last_refresh = clock_timestamp(), dirty = false
+       SET last_refresh = clock_timestamp(), dirty = false, refreshing = true
       FROM (
         SELECT id FROM marketplace.mv_trades_refresh_state
-         WHERE dirty = true
-           AND last_refresh < now() - interval '${TRADES_MV_REFRESH_INTERVAL_SECONDS} seconds'
+         WHERE ${due}
          FOR UPDATE SKIP LOCKED
       ) gate
      WHERE s.id = gate.id
-    RETURNING s.id;
+    RETURNING s.last_refresh::text AS claimed_at;
   `)
 
   if (!claim.rowCount) {
     return false
   }
 
-  try {
-    await db.query(`REFRESH MATERIALIZED VIEW CONCURRENTLY marketplace.${TRADES_MV_NAME}`)
-  } catch (error) {
-    // The claim already cleared `dirty`, but the REFRESH failed — the changes it was meant to capture
-    // are still unreflected. Re-mark `dirty` so the next tick retries instead of silently dropping them
-    // (the exact bug this flush exists to prevent), then rethrow so the job's onError surfaces it.
-    await db.query('UPDATE marketplace.mv_trades_refresh_state SET dirty = true WHERE id = true')
-    throw error
-  }
+  await db.query(`REFRESH MATERIALIZED VIEW CONCURRENTLY marketplace.${TRADES_MV_NAME}`)
+  await db.query(
+    SQL`UPDATE marketplace.mv_trades_refresh_state SET refreshing = false WHERE last_refresh = ${claim.rows[0].claimed_at}::timestamptz`
+  )
   return true
+}
+
+// Refreshes the view when a write marked it dirty, or a refresh was left unfinished, and the refresh interval has
+// passed. Invoked on a shorter interval than that one, by every instance.
+// Returns true when it performed a REFRESH, false when there was nothing to flush.
+export async function flushTradesMaterializedViewIfDirty(db: IPgComponent): Promise<boolean> {
+  return claimAndRefresh(db, `(dirty OR refreshing) AND last_refresh < now() - interval '${TRADES_MV_REFRESH_INTERVAL_SECONDS} seconds'`)
 }
 
 /**
@@ -586,7 +578,7 @@ export async function flushTradesMaterializedViewIfDirty(db: IPgComponent): Prom
  *
  * Skips the elapsed-time condition, which is the entire point, but keeps the SAME single-row claim as
  * the periodic flush, so:
- *   - two refreshes can still never run at once (`FOR UPDATE SKIP LOCKED`), and
+ *   - two callers never take the same claim (`FOR UPDATE SKIP LOCKED`), and
  *   - losing that race is harmless: the trigger has already set `dirty`, so the periodic flush picks the
  *     change up on its next tick. That is exactly today's behaviour, which is why this can only ever
  *     make staleness shorter, never longer.
@@ -594,29 +586,5 @@ export async function flushTradesMaterializedViewIfDirty(db: IPgComponent): Prom
  * Returns true when it performed a REFRESH, false when another refresh already held the claim.
  */
 export async function forceFlushTradesMaterializedView(db: IPgComponent): Promise<boolean> {
-  const claim = await db.query<{ id: boolean }>(`
-    UPDATE marketplace.mv_trades_refresh_state s
-       SET last_refresh = clock_timestamp(), dirty = false
-      FROM (
-        SELECT id FROM marketplace.mv_trades_refresh_state
-         WHERE id = true
-         FOR UPDATE SKIP LOCKED
-      ) gate
-     WHERE s.id = gate.id
-    RETURNING s.id;
-  `)
-
-  if (!claim.rowCount) {
-    return false
-  }
-
-  try {
-    await db.query(`REFRESH MATERIALIZED VIEW CONCURRENTLY marketplace.${TRADES_MV_NAME}`)
-  } catch (error) {
-    // Same contract as the periodic flush: the claim cleared `dirty`, so a failed REFRESH has to put it
-    // back or the write this ran for is dropped silently.
-    await db.query('UPDATE marketplace.mv_trades_refresh_state SET dirty = true WHERE id = true')
-    throw error
-  }
-  return true
+  return claimAndRefresh(db, 'id = true')
 }
