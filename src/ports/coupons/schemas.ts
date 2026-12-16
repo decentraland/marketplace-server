@@ -24,6 +24,12 @@ const CouponChecksSchema = {
   ...TradeCreationSchema.properties.checks,
   properties: {
     ...TradeCreationSchema.properties.checks.properties,
+    // A coupon has its own limits: its uses are a cap the creator picks, as large as the contract takes.
+    uses: { type: 'number', minimum: 1 },
+    expiration: { type: 'number', minimum: 0 },
+    effective: { type: 'number', minimum: 0 },
+    contractSignatureIndex: { type: 'number', minimum: 0 },
+    signerSignatureIndex: { type: 'number', minimum: 0 },
     salt: BYTES32_OR_EMPTY,
     allowedRoot: BYTES32_OR_EMPTY
   },

@@ -33,6 +33,8 @@ import {
   InvalidEstateTrade,
   InvalidTradeSignatureError,
   DeprecatedMarketplaceContractError,
+  InvalidTradeNetworkError,
+  TradeChainNotServedError,
   InvalidTradeStructureError,
   TradeAlreadyExpiredError,
   TradeEffectiveAfterExpirationError,
@@ -56,6 +58,8 @@ let signatureMatch: TradeSignatureMatch
 const MOCK_CANCELLATION_DIGEST = '0x491822dfcfd83072053748ee442b3c7d9f16b7827bad93773faf23e71fd82fcb'
 
 describe('when adding a new trade', () => {
+  let withTransactionMock: jest.Mock
+
   beforeEach(() => {
     mockSigner = '0x1234567890'
     // A non-null digest on purpose: it is what a V3 trade carries, and asserting it as a literal below
@@ -167,6 +171,105 @@ describe('when adding a new trade', () => {
     })
   })
 
+  describe('when the trade network is not one a chain belongs to', () => {
+    beforeEach(() => {
+      withTransactionMock = jest.fn()
+      mockPg.withTransaction = withTransactionMock
+      mockTrade.network = 'NOT_A_NETWORK' as Network
+    })
+
+    it('should throw an InvalidTradeNetworkError without storing the trade', async () => {
+      await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new InvalidTradeNetworkError())
+      expect(withTransactionMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('when the trade network is not the network of its chain', () => {
+    beforeEach(() => {
+      withTransactionMock = jest.fn()
+      mockPg.withTransaction = withTransactionMock
+      mockTrade.network = Network.MATIC
+      mockTrade.chainId = ChainId.ETHEREUM_MAINNET
+    })
+
+    it('should throw an InvalidTradeNetworkError without storing the trade', async () => {
+      await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new InvalidTradeNetworkError())
+      expect(withTransactionMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('when the trade chain is not one a trade can be signed on', () => {
+    beforeEach(() => {
+      withTransactionMock = jest.fn()
+      mockPg.withTransaction = withTransactionMock
+      mockTrade.chainId = ChainId.ETHEREUM_GOERLI
+    })
+
+    it('should throw an InvalidTradeNetworkError without storing the trade', async () => {
+      await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new InvalidTradeNetworkError())
+      expect(withTransactionMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe.each([
+    {
+      environment: 'production',
+      served: { [Network.ETHEREUM]: ChainId.ETHEREUM_MAINNET, [Network.MATIC]: ChainId.MATIC_MAINNET },
+      unserved: { [Network.ETHEREUM]: ChainId.ETHEREUM_SEPOLIA, [Network.MATIC]: ChainId.MATIC_AMOY }
+    },
+    {
+      environment: 'development',
+      served: { [Network.ETHEREUM]: ChainId.ETHEREUM_SEPOLIA, [Network.MATIC]: ChainId.MATIC_AMOY },
+      unserved: { [Network.ETHEREUM]: ChainId.ETHEREUM_MAINNET, [Network.MATIC]: ChainId.MATIC_MAINNET }
+    }
+  ])('when the marketplace serves the $environment chains', ({ served, unserved }) => {
+    let environment: NodeJS.ProcessEnv
+
+    beforeEach(() => {
+      environment = process.env
+      process.env = {
+        ...environment,
+        ETHEREUM_CHAIN_ID: served[Network.ETHEREUM].toString(),
+        POLYGON_CHAIN_ID: served[Network.MATIC].toString()
+      }
+    })
+
+    afterEach(() => {
+      process.env = environment
+    })
+
+    describe.each<Network.ETHEREUM | Network.MATIC>([Network.ETHEREUM, Network.MATIC])('and the trade network is %s', network => {
+      beforeEach(() => {
+        mockTrade.network = network
+      })
+
+      describe('and the trade is signed on the chain the marketplace serves for its network', () => {
+        beforeEach(() => {
+          mockTrade.chainId = served[network]
+          // The next check fails, which proves the network checks let the trade through to it.
+          jest.spyOn(utils, 'validateTradeByType').mockResolvedValue(false)
+        })
+
+        it('should go on to validate the rest of the trade', async () => {
+          await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new InvalidTradeStructureError(mockTrade.type))
+        })
+      })
+
+      describe("and the trade is signed on its network's other chain", () => {
+        beforeEach(() => {
+          withTransactionMock = jest.fn()
+          mockPg.withTransaction = withTransactionMock
+          mockTrade.chainId = unserved[network]
+        })
+
+        it('should throw a TradeChainNotServedError without storing the trade', async () => {
+          await expect(tradesComponent.addTrade(mockTrade, mockSigner)).rejects.toThrow(new TradeChainNotServedError())
+          expect(withTransactionMock).not.toHaveBeenCalled()
+        })
+      })
+    })
+  })
+
   describe('when the trade structure is not valid for a given type', () => {
     beforeEach(() => {
       jest.spyOn(utils, 'validateTradeByType').mockResolvedValue(false)
@@ -221,11 +324,24 @@ describe('when adding a new trade', () => {
   })
 
   describe('when a estate trade is not valid in the available estate chain ids', () => {
+    let environment: NodeJS.ProcessEnv
+
     beforeEach(() => {
+      // A development marketplace, which serves Sepolia.
+      environment = process.env
+      process.env = {
+        ...environment,
+        ETHEREUM_CHAIN_ID: ChainId.ETHEREUM_SEPOLIA.toString(),
+        POLYGON_CHAIN_ID: ChainId.MATIC_AMOY.toString()
+      }
       mockTrade.chainId = ChainId.ETHEREUM_SEPOLIA
       jest.spyOn(signatureUtils, 'resolveTradeSignature').mockReturnValue(signatureMatch)
       jest.spyOn(utils, 'validateTradeByType').mockResolvedValue(true)
       jest.spyOn(utils, 'isValidEstateTrade').mockResolvedValueOnce(false)
+    })
+
+    afterEach(() => {
+      process.env = environment
     })
 
     it('should throw an EstateTradeWithoutFingerprintError', async () => {

@@ -815,6 +815,16 @@ paths:
         The trade will be validated against blockchain data and marketplace rules before creation.
         Only trades signed on the newest off-chain marketplace (OffChainMarketplaceV3) are accepted;
         the older ones are being retired, and a trade signed on one is refused with a 400.
+        A trade whose `network` is not the network of its `chainId` (ETHEREUM for Ethereum mainnet and
+        Sepolia, MATIC for Polygon and Amoy), or whose `checks.allowedProof` is not a list of at most 64
+        bytes32 values, is refused with a 400 too. So is a trade signed on the chain this environment does
+        not serve for its network: production serves Ethereum mainnet and Polygon, development serves
+        Sepolia and Amoy.
+        Token and item ids are decimal uint256 values without leading zeros. `checks.uses` and the signature
+        indexes are integers up to 2147483647, and `checks.effective` and `checks.expiration` are whole
+        milliseconds up to the end of the year 9999. The NFT of a `public_nft_order` has to be one the
+        marketplace indexes on the trade's network, so one that was just minted can be
+        listed once it is indexed. Anything else is refused with a 400.
       operationId: createTrade
       security:
         - SignedFetch: []
@@ -832,7 +842,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Trade'
         '400':
-          description: Invalid trade, including one signed on a retired marketplace
+          description: Invalid trade, including one signed on a retired marketplace, whose network does not match its chain, or whose chain this environment does not serve
           content:
             application/json:
               schema:

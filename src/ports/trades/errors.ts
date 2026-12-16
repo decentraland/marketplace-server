@@ -48,6 +48,24 @@ export class InvalidTradeSignerError extends Error {
   }
 }
 
+export class NFTNotIndexedError extends Error {
+  constructor() {
+    super('The marketplace has not indexed this NFT on this network. If it was just minted, try again in a few minutes')
+  }
+}
+
+export class InvalidTradeNetworkError extends Error {
+  constructor() {
+    super('The trade network does not match its chain')
+  }
+}
+
+export class TradeChainNotServedError extends Error {
+  constructor() {
+    super('The trade chain is not the one this marketplace serves for its network')
+  }
+}
+
 export class InvalidTradeSignatureError extends Error {
   constructor() {
     super('Invalid signature')
