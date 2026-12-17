@@ -30,8 +30,11 @@ afterEach(() => {
 describe('when flushing a debounced trades materialized view refresh', () => {
   describe('and the state row is dirty and the debounce interval has elapsed', () => {
     beforeEach(() => {
-      // First call is the claim UPDATE (wins), second call is the REFRESH
-      mockQuery.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: true }] }).mockResolvedValueOnce({ rowCount: 0, rows: [] })
+      // The claim UPDATE wins, then the REFRESH runs, then its claim is marked as finished
+      mockQuery
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ claimed_at: '2026-12-16 10:00:00.123456+00' }] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
     })
 
     it('should claim the flush by clearing dirty and stamping last_refresh', async () => {
@@ -41,15 +44,23 @@ describe('when flushing a debounced trades materialized view refresh', () => {
       expect(claimSql).toContain('UPDATE marketplace.mv_trades_refresh_state')
       expect(claimSql).toContain('dirty = false')
       expect(claimSql).toContain('last_refresh = clock_timestamp()')
-      expect(claimSql).toContain('WHERE dirty = true')
+      expect(claimSql).toContain('refreshing = true')
+      expect(claimSql).toContain('WHERE (dirty OR refreshing)')
       expect(claimSql).toContain('FOR UPDATE SKIP LOCKED')
     })
 
     it('should refresh the materialized view concurrently', async () => {
       await flushTradesMaterializedViewIfDirty(mockPg)
 
-      expect(mockQuery).toHaveBeenCalledTimes(2)
       expect(mockQuery.mock.calls[1][0]).toBe(`REFRESH MATERIALIZED VIEW CONCURRENTLY marketplace.${TRADES_MV_NAME}`)
+    })
+
+    it('should mark its own claim as finished, and no later one', async () => {
+      await flushTradesMaterializedViewIfDirty(mockPg)
+
+      expect(mockQuery).toHaveBeenCalledTimes(3)
+      expect(mockQuery.mock.calls[2][0].text).toContain('SET refreshing = false WHERE last_refresh = $1')
+      expect(mockQuery.mock.calls[2][0].values).toEqual(['2026-12-16 10:00:00.123456+00'])
     })
 
     it('should return true', async () => {
@@ -77,21 +88,15 @@ describe('when flushing a debounced trades materialized view refresh', () => {
 
   describe('and the REFRESH fails after the claim', () => {
     beforeEach(() => {
-      // claim wins, REFRESH throws, then the re-mark UPDATE runs
       mockQuery
-        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: true }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ claimed_at: '2026-12-16 10:00:00.123456+00' }] })
         .mockRejectedValueOnce(new Error('refresh boom'))
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
     })
 
-    it('should re-mark the state row dirty so the next tick retries, and rethrow', async () => {
+    it('should rethrow and leave the claim unfinished, so a later call takes it over', async () => {
       await expect(flushTradesMaterializedViewIfDirty(mockPg)).rejects.toThrow('refresh boom')
 
-      // 3rd query restores dirty = true (the claim had cleared it before the failed REFRESH).
-      expect(mockQuery).toHaveBeenCalledTimes(3)
-      const remarkSql = mockQuery.mock.calls[2][0] as string
-      expect(remarkSql).toContain('UPDATE marketplace.mv_trades_refresh_state')
-      expect(remarkSql).toContain('SET dirty = true')
+      expect(mockQuery).toHaveBeenCalledTimes(2)
     })
   })
 })
@@ -117,6 +122,8 @@ describe('when ensuring the trades refresh gate', () => {
     const fn = sql.find(s => s.includes('CREATE OR REPLACE FUNCTION refresh_trades_mv'))
     expect(fn).toBeDefined()
     expect(fn).toContain('SET dirty = true')
+    // The refresh itself is left to the background flush, so a write never waits for it or fails with it.
+    expect(fn).not.toContain('REFRESH MATERIALIZED VIEW')
     expect(client.release).toHaveBeenCalled()
   })
 
@@ -145,7 +152,9 @@ describe('when ensuring the trades refresh gate', () => {
 describe('when forcing a trades materialized view refresh after a write', () => {
   describe('and no other refresh holds the claim', () => {
     beforeEach(() => {
-      mockQuery.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: true }] }).mockResolvedValueOnce({ rowCount: 0, rows: [] })
+      mockQuery
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ claimed_at: '2026-12-16 10:00:00.123456+00' }] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] })
     })
 
     it('should claim the refresh without waiting for the debounce interval', async () => {
@@ -191,17 +200,15 @@ describe('when forcing a trades materialized view refresh after a write', () => 
   describe('and the refresh itself fails', () => {
     beforeEach(() => {
       mockQuery
-        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: true }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ claimed_at: '2026-12-16 10:00:00.123456+00' }] })
         .mockRejectedValueOnce(new Error('refresh boom'))
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
     })
 
-    // The claim cleared `dirty`. Without putting it back, the listing this ran for would never be
-    // reflected by anything — the silent-drop bug the periodic flush exists to prevent.
-    it('should re-mark the state row dirty and rethrow', async () => {
+    // The claim stays unfinished, so the periodic flush reflects the listing this ran for.
+    it('should rethrow and leave the claim unfinished', async () => {
       await expect(forceFlushTradesMaterializedView(mockPg)).rejects.toThrow('refresh boom')
 
-      expect(mockQuery.mock.calls[2][0]).toContain('SET dirty = true')
+      expect(mockQuery).toHaveBeenCalledTimes(2)
     })
   })
 })

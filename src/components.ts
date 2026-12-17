@@ -72,6 +72,7 @@ import { createWertApi } from './ports/wert/api/component'
 import { createWertSigner } from './ports/wert/signer/component'
 import { AppComponents, GlobalContext } from './types'
 
+const fiveSeconds = 5 * 1000
 const thirtySeconds = 30 * 1000
 const fiveMinutes = 5 * 60 * 1000
 const tenMinutes = 10 * 60 * 1000
@@ -188,13 +189,12 @@ export async function initComponents(): Promise<AppComponents> {
   const shopNotifier = await createShopNotifierComponent({ config, logs, fetch })
   const searchSuggest = createSearchSuggestComponent({ dappsDatabase: dappsReadDatabase, items, creatorProfiles, manaUsdRate })
   const trades = await createTradesComponent({ dappsDatabase: dappsWriteDatabase, eventPublisher, logs, shopNotifier })
-  // Trailing flush for the debounced trades materialized view refresh: any write that
-  // arrived while the leading-edge debounce gate was closed only marks the state row
-  // dirty, so this reflects it within one interval instead of waiting for an unrelated
-  // trigger (see flushTradesMaterializedViewIfDirty).
+  // Refreshes the trades materialized view in the background: writes only mark it dirty. The check runs more
+  // often than the refresh interval, which flushTradesMaterializedViewIfDirty enforces across instances, so a
+  // change waits for that interval at most and not for the next check after it.
   const flushTradesMaterializedViewLogger = logs.getLogger('flush-trades-mv-job')
-  const flushTradesMaterializedViewJob = createJobComponent({ logs }, () => trades.flushMaterializedViewIfDirty(), thirtySeconds, {
-    startupDelay: thirtySeconds,
+  const flushTradesMaterializedViewJob = createJobComponent({ logs }, () => trades.flushMaterializedViewIfDirty(), fiveSeconds, {
+    startupDelay: fiveSeconds,
     // A failed REFRESH re-marks the state row dirty (flushTradesMaterializedViewIfDirty) so it retries
     // next tick; log it here so the failure isn't swallowed silently.
     onError: error =>

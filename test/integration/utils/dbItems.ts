@@ -612,7 +612,7 @@ export async function createSquidDBTrade(
         '${signature}',
         '${owner.toLowerCase()}',
         '${type}',
-        'matic',
+        'MATIC',
         80002,
         '{"uses": 1, "effective": ${Date.now()}, "expiration": ${
       Date.now() + 86400000
@@ -773,7 +773,7 @@ export async function createSquidDBBidTrade(
     bidder = '0x1234567890123456789012345678901234567890',
     price = '100000000000000000000',
     signature = `bid_signature_${Date.now()}_${Math.random()}`,
-    network = 'matic',
+    network = Network.MATIC,
     expiresInMs = 86400000
   } = options
 
@@ -914,7 +914,7 @@ export async function createSquidDBLegacyBid(
     seller = 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
     price = '100000000000000000000',
     status = 'open',
-    network = 'matic',
+    network = Network.MATIC,
     bidId = `legacy_bid_${Date.now()}_${Math.random()}`,
     expiresAt = Date.now() + 86400000
   } = options

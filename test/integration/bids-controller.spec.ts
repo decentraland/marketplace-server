@@ -414,7 +414,7 @@ test('bids controller', function ({ components }) {
           tokenId,
           bidder,
           price: '1200',
-          network: 'matic'
+          network: Network.MATIC
         })
       })
 
