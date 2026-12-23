@@ -209,4 +209,16 @@ describe('SignedFetch authentication', () => {
     expect(() => validateNotKernelSceneSigner({ signer: 'decentraland-kernel-scene' })).toThrow('Invalid signer')
     expect(validateNotKernelSceneSigner({ signer: 'dcl:explorer' })).toBe(true)
   })
+
+  it('refuses the explorer comms-handshake intent in any spelling, and leaves ordinary metadata alone', () => {
+    const handshakeMessage = 'Invalid auth intent to perform this operation'
+    // The explorer auto-signs this intent on every realm connect; no route behind this validator mints
+    // a comms credential, so it is refused -- folding-safe, so a re-cased or padded spelling is too.
+    expect(() => validateNotKernelSceneSigner({ intent: 'dcl:explorer:comms-handshake' })).toThrow(handshakeMessage)
+    expect(() => validateNotKernelSceneSigner({ intent: 'DCL:Explorer:Comms-Handshake' })).toThrow(handshakeMessage)
+    expect(() => validateNotKernelSceneSigner({ intent: ' dcl:explorer:comms-handshake' })).toThrow(handshakeMessage)
+    // An ordinary intent, and absent metadata, still pass.
+    expect(validateNotKernelSceneSigner({ intent: 'dcl:marketplace:add-pick' })).toBe(true)
+    expect(validateNotKernelSceneSigner(undefined)).toBe(true)
+  })
 })
