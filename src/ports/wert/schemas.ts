@@ -12,7 +12,11 @@ type WertSignBody = {
   target?: Target
 }
 
-export const WertSignBodySchema: JSONSchema<WertSignBody> = {
+// The object is authored structurally and cast once at the end: the default Ajv instance used by the
+// schema validator ignores the OpenAPI `nullable` keyword that `JSONSchema` expects for optional
+// fields, so `target` is expressed with `type: ['string', 'null']` (which Ajv honours at runtime) and
+// that shape does not line up with the generated `JSONSchema<WertSignBody>` type.
+export const WertSignBodySchema = {
   type: 'object',
   properties: {
     message: {
@@ -22,8 +26,8 @@ export const WertSignBodySchema: JSONSchema<WertSignBody> = {
         commodity: { type: 'string' },
         commodity_amount: { type: 'number' },
         network: { type: 'string' },
-        sc_address: { type: 'string' },
-        sc_input_data: { type: 'string' }
+        sc_address: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' },
+        sc_input_data: { type: 'string', pattern: '^0x([0-9a-fA-F]{2})+$' }
       },
       required: ['address', 'commodity', 'commodity_amount', 'network', 'sc_address', 'sc_input_data'],
       additionalProperties: false
@@ -36,8 +40,14 @@ export const WertSignBodySchema: JSONSchema<WertSignBody> = {
       required: ['flow_type'],
       additionalProperties: true
     },
-    target: { type: 'string', enum: [Target.DEFAULT, Target.PUBLICATION_FEES], nullable: true }
+    // `type` includes `null` so an explicit `target: null` is accepted (the handler treats it as the
+    // default target); null has to be an allowed type and enum member since the validator ignores
+    // `nullable`.
+    target: {
+      type: ['string', 'null'],
+      enum: [Target.DEFAULT, Target.PUBLICATION_FEES, null]
+    }
   },
   required: ['message', 'session'],
   additionalProperties: false
-}
+} as unknown as JSONSchema<WertSignBody>

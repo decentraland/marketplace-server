@@ -70,6 +70,8 @@ import { createUserAssetsComponent } from './ports/user-assets/component'
 import { createVolumeComponent } from './ports/volume/component'
 import { createWertApi } from './ports/wert/api/component'
 import { createWertSigner } from './ports/wert/signer/component'
+import { parseAllowedContracts } from './ports/wert/signer/validation'
+import { Target } from './ports/wert/types'
 import { AppComponents, GlobalContext } from './types'
 
 const fiveSeconds = 5 * 1000
@@ -96,7 +98,9 @@ export async function initComponents(): Promise<AppComponents> {
     TRANSAK_API_KEY,
     TRANSAK_API_SECRET,
     MARKETPLACE_BASE_URL,
-    REDIS_URL
+    REDIS_URL,
+    WERT_DEFAULT_ALLOWED_CONTRACTS,
+    WERT_PUBLICATION_FEES_ALLOWED_CONTRACTS
   ] = await Promise.all([
     config.requireString('CORS_ORIGIN'),
     config.requireString('CORS_METHODS'),
@@ -110,7 +114,9 @@ export async function initComponents(): Promise<AppComponents> {
     config.requireString('TRANSAK_API_KEY'),
     config.requireString('TRANSAK_API_SECRET'),
     config.requireString('MARKETPLACE_BASE_URL'),
-    config.getString('REDIS_URL')
+    config.getString('REDIS_URL'),
+    config.getString('WERT_DEFAULT_ALLOWED_CONTRACTS'),
+    config.getString('WERT_PUBLICATION_FEES_ALLOWED_CONTRACTS')
   ])
 
   const eventPublisher = await createEventPublisher({ config })
@@ -150,7 +156,14 @@ export async function initComponents(): Promise<AppComponents> {
     }
   )
 
-  const wertSigner = createWertSigner({ privateKey: WERT_PRIVATE_KEY, publicationFeesPrivateKey: WERT_PUBLICATION_FEES_PRIVATE_KEY })
+  const wertSigner = createWertSigner({
+    privateKey: WERT_PRIVATE_KEY,
+    publicationFeesPrivateKey: WERT_PUBLICATION_FEES_PRIVATE_KEY,
+    allowedContracts: {
+      [Target.DEFAULT]: parseAllowedContracts(WERT_DEFAULT_ALLOWED_CONTRACTS, 'WERT_DEFAULT_ALLOWED_CONTRACTS'),
+      [Target.PUBLICATION_FEES]: parseAllowedContracts(WERT_PUBLICATION_FEES_ALLOWED_CONTRACTS, 'WERT_PUBLICATION_FEES_ALLOWED_CONTRACTS')
+    }
+  })
   const wertApi = await createWertApi({ config, fetch })
 
   // rentals

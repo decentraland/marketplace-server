@@ -4,7 +4,7 @@ import { ContractName, getContract } from 'decentraland-transactions'
 import { getEthereumChainId, getPolygonChainId } from '../../src/logic/chainIds'
 import { InvalidWertMessageError } from '../../src/ports/wert/signer/errors'
 import { WertMessage } from '../../src/ports/wert/signer/types'
-import { validateWertMessage } from '../../src/ports/wert/signer/validation'
+import { EMPTY_WERT_ALLOWED_CONTRACTS, parseAllowedContracts, validateWertMessage } from '../../src/ports/wert/signer/validation'
 import { Target } from '../../src/ports/wert/types'
 
 function buildSelector(abi: object[], functionName: string): string {
@@ -44,7 +44,7 @@ describe('when validating a wert message', () => {
       }
     })
 
-    describe('and the contract address and function selector are allowed', () => {
+    describe('and all the signed fields are allowed', () => {
       it('should not throw', () => {
         expect(() => validateWertMessage(message, Target.DEFAULT)).not.toThrow()
       })
@@ -69,6 +69,16 @@ describe('when validating a wert message', () => {
     describe('and the contract address is not allowed', () => {
       beforeEach(() => {
         message.sc_address = '0x000000000000000000000000000000000000dead'
+      })
+
+      it('should throw an invalid wert message error about the contract address', () => {
+        expect(() => validateWertMessage(message, Target.DEFAULT)).toThrow(InvalidWertMessageError)
+      })
+    })
+
+    describe('and the contract address is not a 20-byte hex address', () => {
+      beforeEach(() => {
+        message.sc_address = '0xnot-an-address'
       })
 
       it('should throw an invalid wert message error about the contract address', () => {
@@ -106,20 +116,60 @@ describe('when validating a wert message', () => {
       })
     })
 
-    describe('and an extra contract address is allowlisted via the environment', () => {
+    describe('and the calldata has non-hex characters', () => {
+      beforeEach(() => {
+        message.sc_input_data = `${registerSelector}deadbeeg`
+      })
+
+      it('should throw an invalid wert message error about the calldata', () => {
+        expect(() => validateWertMessage(message, Target.DEFAULT)).toThrow(InvalidWertMessageError)
+      })
+    })
+
+    describe('and the calldata has an odd number of hex digits', () => {
+      beforeEach(() => {
+        message.sc_input_data = `${registerSelector}abc`
+      })
+
+      it('should throw an invalid wert message error about the calldata', () => {
+        expect(() => validateWertMessage(message, Target.DEFAULT)).toThrow(InvalidWertMessageError)
+      })
+    })
+
+    describe('and the network does not match the configured chain', () => {
+      beforeEach(() => {
+        message.network = 'polygon'
+      })
+
+      it('should throw an invalid wert message error about the network', () => {
+        expect(() => validateWertMessage(message, Target.DEFAULT)).toThrow(InvalidWertMessageError)
+      })
+    })
+
+    describe('and the commodity is not the expected one', () => {
+      beforeEach(() => {
+        message.commodity = 'USDC'
+      })
+
+      it('should throw an invalid wert message error about the commodity', () => {
+        expect(() => validateWertMessage(message, Target.DEFAULT)).toThrow(InvalidWertMessageError)
+      })
+    })
+
+    describe('and an extra contract address is allowlisted for the deployment', () => {
       const extraAddress = '0x000000000000000000000000000000000000beef'
 
       beforeEach(() => {
-        process.env.WERT_DEFAULT_ALLOWED_CONTRACTS = `${extraAddress},0x000000000000000000000000000000000000cafe`
         message.sc_address = extraAddress
       })
 
-      afterEach(() => {
-        delete process.env.WERT_DEFAULT_ALLOWED_CONTRACTS
-      })
-
       it('should accept the additional contract address and not throw', () => {
-        expect(() => validateWertMessage(message, Target.DEFAULT)).not.toThrow()
+        expect(() =>
+          validateWertMessage(message, Target.DEFAULT, {
+            [Target.DEFAULT]: [extraAddress, '0x000000000000000000000000000000000000cafe'],
+            [Target.PUBLICATION_FEES]: []
+          })
+        ).not.toThrow()
       })
     })
 
@@ -130,6 +180,8 @@ describe('when validating a wert message', () => {
         originalEthereumChainId = process.env.ETHEREUM_CHAIN_ID
         process.env.ETHEREUM_CHAIN_ID = ChainId.ETHEREUM_SEPOLIA.toString()
         message.sc_address = '0x39421866645065c8d53e2d36906946f33465743d'
+        message.network = 'sepolia'
+        message.commodity = 'TTS'
       })
 
       afterEach(() => {
@@ -160,7 +212,7 @@ describe('when validating a wert message', () => {
       }
     })
 
-    describe('and the contract address and function selector are allowed', () => {
+    describe('and all the signed fields are allowed', () => {
       it('should not throw', () => {
         expect(() => validateWertMessage(message, Target.PUBLICATION_FEES)).not.toThrow()
       })
@@ -185,5 +237,74 @@ describe('when validating a wert message', () => {
         expect(() => validateWertMessage(message, Target.PUBLICATION_FEES)).toThrow(InvalidWertMessageError)
       })
     })
+
+    describe('and the network belongs to a different target', () => {
+      beforeEach(() => {
+        message.network = 'ethereum'
+      })
+
+      it('should throw an invalid wert message error about the network', () => {
+        expect(() => validateWertMessage(message, Target.PUBLICATION_FEES)).toThrow(InvalidWertMessageError)
+      })
+    })
+
+    describe('and the configured polygon chain is amoy', () => {
+      let originalPolygonChainId: string | undefined
+
+      beforeEach(() => {
+        originalPolygonChainId = process.env.POLYGON_CHAIN_ID
+        process.env.POLYGON_CHAIN_ID = ChainId.MATIC_AMOY.toString()
+        const amoyCollectionManager = getContract(ContractName.CollectionManager, ChainId.MATIC_AMOY)
+        message.sc_address = amoyCollectionManager.address
+        message.sc_input_data = `${buildSelector(amoyCollectionManager.abi, 'createCollection')}deadbeef`
+        message.network = 'amoy'
+        message.commodity = 'TT'
+      })
+
+      afterEach(() => {
+        if (originalPolygonChainId === undefined) {
+          delete process.env.POLYGON_CHAIN_ID
+        } else {
+          process.env.POLYGON_CHAIN_ID = originalPolygonChainId
+        }
+      })
+
+      it('should accept the amoy test token and network and not throw', () => {
+        expect(() => validateWertMessage(message, Target.PUBLICATION_FEES)).not.toThrow()
+      })
+    })
+  })
+})
+
+describe('when parsing the allowed contracts from the environment', () => {
+  describe('and the value is undefined', () => {
+    it('should return an empty list', () => {
+      expect(parseAllowedContracts(undefined, 'WERT_DEFAULT_ALLOWED_CONTRACTS')).toEqual([])
+    })
+  })
+
+  describe('and the value lists valid, trimmed addresses', () => {
+    it('should return the lower-cased addresses', () => {
+      expect(
+        parseAllowedContracts(
+          ' 0x000000000000000000000000000000000000BEEF , 0x000000000000000000000000000000000000CAFE ',
+          'WERT_DEFAULT_ALLOWED_CONTRACTS'
+        )
+      ).toEqual(['0x000000000000000000000000000000000000beef', '0x000000000000000000000000000000000000cafe'])
+    })
+  })
+
+  describe('and the value contains a malformed address', () => {
+    it('should throw so the misconfiguration surfaces at startup', () => {
+      expect(() => parseAllowedContracts('0x000000000000000000000000000000000000beef,nope', 'WERT_DEFAULT_ALLOWED_CONTRACTS')).toThrow(
+        'WERT_DEFAULT_ALLOWED_CONTRACTS'
+      )
+    })
+  })
+})
+
+describe('when exposing the empty allowed contracts default', () => {
+  it('should hold an empty list per target', () => {
+    expect(EMPTY_WERT_ALLOWED_CONTRACTS).toEqual({ [Target.DEFAULT]: [], [Target.PUBLICATION_FEES]: [] })
   })
 })

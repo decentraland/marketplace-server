@@ -708,9 +708,11 @@ paths:
           - `default`: `register` on the `DCLControllerV2` contract (MANA name purchases).
           - `publicationFees`: `createCollection` on the `CollectionManager` contract (collection publication fees).
 
-        Requests whose `sc_address` or `sc_input_data` function selector are not allowed for the
-        target are rejected with a 400. The authenticated address must match both `message.address`
-        and `session.wallet_address`.
+        Every signed field is checked against the target: `sc_address` must be an allowlisted
+        contract, `sc_input_data` must be strict hex whose function selector is allowlisted, and
+        `commodity` and `network` must match the token and chain the target settles on. Requests that
+        fall outside the allowlist are rejected with a 400. The authenticated address must match both
+        `message.address` and `session.wallet_address`.
       operationId: signWertTransaction
       security:
         - SignedFetch: []
@@ -4266,19 +4268,21 @@ components:
               description: Wallet address of the buyer. Must match the authenticated address.
             commodity:
               type: string
-              description: Crypto asset to be spent (e.g. MANA).
+              description: Crypto asset to be spent. Must be the commodity the target settles in (e.g. MANA on production).
             commodity_amount:
               type: number
               description: Amount of the commodity to spend.
             network:
               type: string
-              description: Network where the transaction will be broadcast (e.g. ethereum, polygon).
+              description: Network where the transaction will be broadcast. Must match the chain the target signs on (e.g. ethereum, polygon).
             sc_address:
               type: string
+              pattern: '^0x[0-9a-fA-F]{40}$'
               description: Target contract address. Must be an allowlisted Decentraland contract for the target.
             sc_input_data:
               type: string
-              description: ABI-encoded calldata. Its function selector must be allowlisted for the target.
+              pattern: '^0x([0-9a-fA-F]{2})+$'
+              description: ABI-encoded calldata (strict hex). Its function selector must be allowlisted for the target.
           required:
             - address
             - commodity
@@ -4297,11 +4301,11 @@ components:
           required:
             - flow_type
         target:
-          type: string
-          enum: [default, publicationFees]
+          type: [string, 'null']
+          enum: [default, publicationFees, null]
           description: |
             Selects the allowlisted contract/function and the signing key.
-            Defaults to `default` (MANA name purchases) when omitted.
+            Defaults to `default` (MANA name purchases) when omitted or null.
       required:
         - message
         - session
