@@ -66,5 +66,8 @@
     "pg": "^8.17.2",
     "pg-cursor": "^2.21.0",
     "seedrandom": "^3.0.5"
+  },
+  "overrides": {
+    "elliptic": "6.6.1"
   }
 }

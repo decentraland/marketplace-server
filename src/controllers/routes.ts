@@ -12,6 +12,7 @@ import {
 } from '../ports/historical'
 import { TradeCreationSchema } from '../ports/trades/schemas'
 import { WidgetOptionsSchema } from '../ports/transak'
+import { WertSignBodySchema } from '../ports/wert/schemas'
 import { GlobalContext } from '../types'
 import { getAccountsHandler } from './handlers/accounts-handler'
 import { getActivityHandler } from './handlers/activity-handler'
@@ -110,6 +111,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
       expiration: FIVE_MINUTES,
       metadataValidator: validateNotKernelSceneSigner
     }),
+    components.schemaValidator.withSchemaValidatorMiddleware(WertSignBodySchema),
     createWertSignerAndSessionCreatorHandler
   )
   router.get(
