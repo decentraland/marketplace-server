@@ -1,7 +1,15 @@
-import { Router } from '@well-known-components/http-server'
-import { bearerTokenMiddleware } from '@dcl/platform-server-commons'
-import * as authorizationMiddleware from 'decentraland-crypto-middleware'
+import { wellKnownComponents } from '@dcl/crypto-middleware'
+import { bearerTokenMiddleware } from '@dcl/http-commons'
+import { Router } from '@dcl/http-server'
 import { createTradesViewAuthMiddleware } from '../logic/http/auth'
+import { CouponCreationSchema } from '../ports/coupons/schemas'
+import {
+  HistoricalEstatesSchema,
+  HistoricalNftsSchema,
+  HistoricalRentalAssetsSchema,
+  HistoricalThirdPartiesSchema,
+  HistoricalHeadSchema
+} from '../ports/historical'
 import { TradeCreationSchema } from '../ports/trades/schemas'
 import { WidgetOptionsSchema } from '../ports/transak'
 import { WertSignBodySchema } from '../ports/wert/schemas'
@@ -9,12 +17,23 @@ import { GlobalContext } from '../types'
 import { getAccountsHandler } from './handlers/accounts-handler'
 import { getActivityHandler } from './handlers/activity-handler'
 import { getBidsHandler } from './handlers/bids-handler'
+import { getCancelledTradesHandler } from './handlers/cancelled-trades-handler'
 import { createCatalogHandler } from './handlers/catalog-handler'
 import { getCollectionsHandler } from './handlers/collections-handler'
 import { getContractsHandler } from './handlers/contracts-handler'
-import { createENSImageGeratorHandler } from './handlers/ens'
+import { addCouponHandler, getCouponHandler, getCouponsHandler } from './handlers/coupons-handler'
+import { getCreatorRoyaltiesHandler } from './handlers/creator-royalties-handler'
+import { createCreatorSearchHandler } from './handlers/creator-search-handler'
 import { setupFavoritesRouter } from './handlers/favorites/routes'
+import {
+  getHistoricalEstatesHandler,
+  getHistoricalNftsHandler,
+  getHistoricalRentalAssetsHandler,
+  getHistoricalThirdPartiesHandler,
+  getHistoricalHeadHandler
+} from './handlers/historical-handler'
 import { getItemsHandler } from './handlers/items-handler'
+import { getManaUsdRatesHandler } from './handlers/mana-usd-rates-handler'
 import { getNFTsHandler } from './handlers/nfts-handler'
 import { getOrdersHandler } from './handlers/orders-handler'
 import { getOwnersHandler } from './handlers/owners-handler'
@@ -22,7 +41,21 @@ import { pingHandler } from './handlers/ping-handler'
 import { getPricesHandler } from './handlers/prices-handler'
 import { getRankingsHandler } from './handlers/rankings-handler'
 import { getSalesHandler } from './handlers/sales-handler'
+import { getSalesSummaryHandler } from './handlers/sales-summary-handler'
+import { createSearchSuggestHandler } from './handlers/search-suggest-handler'
+import {
+  createCatalogItemsHandler,
+  createShopCatalogHandler,
+  createShopImportableHandler,
+  createShopLegacyHandler,
+  createShopRelatedHandler,
+  createShopSuggestedHandler,
+  createShopTrendingHandler,
+  createShopTopCreatorsHandler,
+  createShopUnifiedHandler
+} from './handlers/shop-catalog-handler'
 import { getStatsHandler } from './handlers/stats-handler'
+import { getTopOwnersHandler } from './handlers/top-owners-handler'
 import {
   addTradeHandler,
   getTradeAcceptedEventHandler,
@@ -55,38 +88,38 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.get('/ping', pingHandler)
   router.get(
     '/v1/catalog',
-    authorizationMiddleware.wellKnownComponents({
+    wellKnownComponents({
       optional: true,
       expiration: FIVE_MINUTES,
-      verifyMetadataContent: validateNotKernelSceneSigner
+      metadataValidator: validateNotKernelSceneSigner
     }),
     createCatalogHandler(components)
   )
   router.get(
     '/v2/catalog',
-    authorizationMiddleware.wellKnownComponents({
+    wellKnownComponents({
       optional: true,
       expiration: FIVE_MINUTES,
-      verifyMetadataContent: validateNotKernelSceneSigner
+      metadataValidator: validateNotKernelSceneSigner
     }),
     createCatalogHandler(components)
   )
   router.post(
     '/v1/wert/sign',
-    authorizationMiddleware.wellKnownComponents({
+    wellKnownComponents({
       optional: true,
       expiration: FIVE_MINUTES,
-      verifyMetadataContent: validateNotKernelSceneSigner
+      metadataValidator: validateNotKernelSceneSigner
     }),
     components.schemaValidator.withSchemaValidatorMiddleware(WertSignBodySchema),
     createWertSignerAndSessionCreatorHandler
   )
   router.get(
     '/v1/transak/orders/:id',
-    authorizationMiddleware.wellKnownComponents({
+    wellKnownComponents({
       optional: true,
       expiration: FIVE_MINUTES,
-      verifyMetadataContent: validateNotKernelSceneSigner
+      metadataValidator: validateNotKernelSceneSigner
     }),
     createTransakHandler
   )
@@ -96,13 +129,34 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
     createTransakWidgetHandler
   )
   router.put('/v1/transak/access-token', bearerTokenMiddleware(transakAccessTokenAuth), refreshTransakAccessTokenHandler)
-  router.get('/v1/ens/generate', createENSImageGeratorHandler)
+
+  router.get('/v3/catalog/shop', createShopCatalogHandler(components))
+  router.get('/v3/catalog/legacy', createShopLegacyHandler(components))
+  router.get('/v3/catalog/unified', createShopUnifiedHandler(components))
+  router.get('/v3/catalog/items', createCatalogItemsHandler(components))
+  router.get('/v3/catalog/related', createShopRelatedHandler(components))
+  router.get('/v3/catalog/trending', createShopTrendingHandler(components))
+  // OPTIONAL on purpose. A signed-out visitor personalises from `seeds` alone and must keep working,
+  // so the signature is what UNLOCKS favourites rather than what gates the rail.
+  router.get(
+    '/v3/catalog/suggested',
+    wellKnownComponents({
+      optional: true,
+      expiration: FIVE_MINUTES,
+      metadataValidator: validateNotKernelSceneSigner
+    }),
+    createShopSuggestedHandler(components)
+  )
+  router.get('/v3/catalog/creators', createShopTopCreatorsHandler(components))
+  router.get('/v3/catalog/creators/search', createCreatorSearchHandler(components))
+  router.get('/v3/catalog/suggest', createSearchSuggestHandler(components))
+  router.get('/v3/catalog/importable', createShopImportableHandler(components))
 
   router.get('/v1/trades', getTradesHandler)
   router.post(
     '/v1/trades',
-    authorizationMiddleware.wellKnownComponents({
-      verifyMetadataContent: validateAuthMetadata(['dcl:marketplace', 'dcl:builder'], 'dcl:create-trade')
+    wellKnownComponents({
+      metadataValidator: validateAuthMetadata(['dcl:marketplace', 'dcl:builder'], 'dcl:create-trade')
     }),
     components.schemaValidator.withSchemaValidatorMiddleware(TradeCreationSchema),
     addTradeHandler
@@ -110,44 +164,106 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
 
   router.get('/v1/trades/:id', getTradeHandler)
 
+  router.get('/v1/coupons', getCouponsHandler)
+  router.post(
+    '/v1/coupons',
+    wellKnownComponents({
+      metadataValidator: validateAuthMetadata(['dcl:marketplace', 'dcl:builder'], 'dcl:create-coupon')
+    }),
+    components.schemaValidator.withSchemaValidatorMiddleware(CouponCreationSchema),
+    addCouponHandler
+  )
+  router.get('/v1/coupons/:id', getCouponHandler)
+
   router.get('/v1/bids', getBidsHandler)
   router.get('/v1/trades/:hashedSignature/accept', getTradeAcceptedEventHandler)
 
   router.get(
     '/v1/nfts',
-    authorizationMiddleware.wellKnownComponents({
+    wellKnownComponents({
       optional: true,
-      verifyMetadataContent: validateNotKernelSceneSigner,
+      metadataValidator: validateNotKernelSceneSigner,
       expiration: FIVE_MINUTES
     }),
     getNFTsHandler
   )
 
   router.get('/v1/orders', getOrdersHandler)
+
+  // Holdings at a past Ethereum block, for the DAO's voting power, and third parties at a past Polygon block, for
+  // content servers. POST because the filters list addresses by the thousand. Each new block scans the transfers, so
+  // only the subgraph worker may call them, with its token; without one configured they are off.
+  const historicalApiToken = await config.getString('HISTORICAL_API_TOKEN')
+  if (historicalApiToken) {
+    const historicalAuth = bearerTokenMiddleware(historicalApiToken)
+    router.post(
+      '/v1/historical/nfts',
+      historicalAuth,
+      components.schemaValidator.withSchemaValidatorMiddleware(HistoricalNftsSchema),
+      getHistoricalNftsHandler
+    )
+    router.post(
+      '/v1/historical/estates',
+      historicalAuth,
+      components.schemaValidator.withSchemaValidatorMiddleware(HistoricalEstatesSchema),
+      getHistoricalEstatesHandler
+    )
+    router.post(
+      '/v1/historical/rental-assets',
+      historicalAuth,
+      components.schemaValidator.withSchemaValidatorMiddleware(HistoricalRentalAssetsSchema),
+      getHistoricalRentalAssetsHandler
+    )
+    router.post(
+      '/v1/historical/third-parties',
+      historicalAuth,
+      components.schemaValidator.withSchemaValidatorMiddleware(HistoricalThirdPartiesSchema),
+      getHistoricalThirdPartiesHandler
+    )
+    router.post(
+      '/v1/historical/head',
+      historicalAuth,
+      components.schemaValidator.withSchemaValidatorMiddleware(HistoricalHeadSchema),
+      getHistoricalHeadHandler
+    )
+  }
   router.get('/v1/contracts', getContractsHandler)
   router.get('/v1/collections', getCollectionsHandler)
   router.get('/v1/accounts', getAccountsHandler)
   router.get('/v1/owners', getOwnersHandler)
+  router.get('/v1/owners/top', getTopOwnersHandler)
 
   router.get(
     '/v1/items',
-    authorizationMiddleware.wellKnownComponents({
+    wellKnownComponents({
       optional: true,
-      verifyMetadataContent: validateNotKernelSceneSigner,
+      metadataValidator: validateNotKernelSceneSigner,
       expiration: FIVE_MINUTES
     }),
     getItemsHandler
   )
 
+  router.get('/v1/sales/summary', getSalesSummaryHandler)
+  router.get('/v1/sales/royalties', getCreatorRoyaltiesHandler)
+  router.get('/v1/rates/mana-usd', getManaUsdRatesHandler)
   router.get('/v1/sales', getSalesHandler)
   router.get(
     '/v1/activity',
-    authorizationMiddleware.wellKnownComponents({
+    wellKnownComponents({
       optional: false,
       expiration: FIVE_MINUTES,
-      verifyMetadataContent: validateAuthMetadata(['dcl:marketplace', 'dcl:builder'], undefined)
+      metadataValidator: validateAuthMetadata(['dcl:marketplace', 'dcl:builder'], undefined)
     }),
     getActivityHandler
+  )
+  router.get(
+    '/v1/cancelled-trades',
+    wellKnownComponents({
+      optional: false,
+      expiration: FIVE_MINUTES,
+      metadataValidator: validateAuthMetadata(['dcl:marketplace', 'dcl:builder'], undefined)
+    }),
+    getCancelledTradesHandler
   )
   router.get('/v1/prices', getPricesHandler)
   router.get('/v1/trendings', getTrendingsHandler)

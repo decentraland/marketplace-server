@@ -1,31 +1,29 @@
-import type { IFetchComponent } from '@well-known-components/http-server'
-import type {
-  IConfigComponent,
-  ILoggerComponent,
-  IHttpServerComponent,
-  IBaseComponent,
-  IMetricsComponent
-} from '@well-known-components/interfaces'
-import type { ICacheStorageComponent } from '@dcl/core-commons'
+import type { IConfigComponent, ILoggerComponent, IBaseComponent, IMetricsComponent } from '@well-known-components/interfaces'
+import type { ICacheStorageComponent, IFetchComponent, IHttpServerComponent } from '@dcl/core-commons'
+import type * as authorizationMiddleware from '@dcl/crypto-middleware'
 import { ISchemaValidatorComponent } from '@dcl/schema-validator-component'
-import type * as authorizationMiddleware from 'decentraland-crypto-middleware'
 import { metricDeclarations } from './metrics'
 import { IAccountsComponent } from './ports/accounts/types'
 import { IActivityComponent } from './ports/activity/types'
 import { IAnalyticsDayDataComponent } from './ports/analyticsDayData/types'
 import { IBidsComponent } from './ports/bids'
+import { ICancelledTradesComponent } from './ports/cancelled-trades/types'
 import { ICatalogComponent } from './ports/catalog/types'
 import { ICollectionsComponent } from './ports/collections/types'
 import { IContractsComponent } from './ports/contracts/types'
+import { ICouponsComponent } from './ports/coupons/types'
+import { ICreatorProfilesComponent } from './ports/creator-profiles/types'
 import { IPgComponent } from './ports/db/types'
-import { IENSComponent } from './ports/ens/types'
 import { IEventPublisherComponent } from './ports/events/types'
 import { IAccessComponent } from './ports/favorites/access'
 import { IListsComponents } from './ports/favorites/lists'
 import { IPicksComponent } from './ports/favorites/picks'
 import { ISnapshotComponent } from './ports/favorites/snapshot'
+import { IHistoricalComponent } from './ports/historical'
 import { IItemsComponent } from './ports/items'
 import { IJobComponent } from './ports/job'
+import { IManaUsdRateComponent } from './ports/mana-rate/types'
+import type { IManaUsdHistoryComponent } from './ports/mana-usd-history/types'
 import { INFTsComponent } from './ports/nfts/types'
 import { IOrdersComponent } from './ports/orders/types'
 import { IOwnersComponent } from './ports/owners/types'
@@ -33,9 +31,14 @@ import { IPricesComponent } from './ports/prices'
 import { IItemsDayDataComponent } from './ports/rankings/types'
 import { IRentalsComponent } from './ports/rentals/types'
 import { ISalesComponent } from './ports/sales'
+import { ISearchSuggestComponent } from './ports/search-suggest/types'
+import { IShopCatalogComponent } from './ports/shop-catalog/types'
+import { IShopNotifierComponent } from './ports/shop-notifier/types'
 import { IStatsComponent } from './ports/stats/types'
+import { ISuggestionsComponent } from './ports/suggestions/types'
 import { ITradesComponent } from './ports/trades/types'
 import { ITransakComponent } from './ports/transak/types'
+import { ITransfersComponent } from './ports/transfers/types'
 import { ITrendingsComponent } from './ports/trendings/types'
 import { IUserAssetsComponent } from './ports/user-assets/types'
 import { IVolumeComponent } from './ports/volume/types'
@@ -59,11 +62,23 @@ export type BaseComponents = {
   dappsDatabase: IPgComponent
   dappsWriteDatabase: IPgComponent
   catalog: ICatalogComponent
+  shopCatalog: IShopCatalogComponent
+  creatorProfiles: ICreatorProfilesComponent
+  searchSuggest: ISearchSuggestComponent
+  suggestions: ISuggestionsComponent
+  shopNotifier: IShopNotifierComponent
+  manaUsdRate: IManaUsdRateComponent
   wertSigner: IWertSignerComponent
   wertApi: IWertApiComponent
   transak: ITransakComponent
-  ens: IENSComponent
   updateBuilderServerItemsViewJob: IJobComponent
+  flushTradesMaterializedViewJob: IJobComponent
+  refreshCouponStateJob: IJobComponent
+  manaUsdHistory: IManaUsdHistoryComponent
+  fillManaUsdHistoryJob: IJobComponent
+  rebuildItemNeighborsJob: IJobComponent
+  refreshCreatorProfilesJob: IJobComponent
+  favoriteDiscountNotificationsJob: IJobComponent
   schemaValidator: ISchemaValidatorComponent<GlobalContext>
   lists: IListsComponents
   snapshot: ISnapshotComponent
@@ -71,11 +86,14 @@ export type BaseComponents = {
   access: IAccessComponent
   items: IItemsComponent
   trades: ITradesComponent
+  transfers: ITransfersComponent
+  coupons: ICouponsComponent
   bids: IBidsComponent
   eventPublisher: IEventPublisherComponent
   nfts: INFTsComponent
   orders: IOrdersComponent
   owners: IOwnersComponent
+  historical: IHistoricalComponent
   rentals: IRentalsComponent
   sales: ISalesComponent
   trendings: ITrendingsComponent
@@ -89,6 +107,7 @@ export type BaseComponents = {
   collections: ICollectionsComponent
   accounts: IAccountsComponent
   activity: IActivityComponent
+  cancelledTrades: ICancelledTradesComponent
 }
 
 // components used in runtime
@@ -125,7 +144,8 @@ export enum StatusCode {
   CONFLICT = 409,
   ERROR = 500,
   UNPROCESSABLE_CONTENT = 422,
-  INTERNAL_SERVER_ERROR = 500
+  INTERNAL_SERVER_ERROR = 500,
+  SERVICE_UNAVAILABLE = 503
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

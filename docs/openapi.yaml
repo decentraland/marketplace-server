@@ -92,6 +92,8 @@ tags:
     description: Query account statistics and marketplace activity
   - name: Collections
     description: View and search marketplace collections
+  - name: Historical
+    description: Holdings at a past Ethereum block, for the DAO voting power
 paths:
   /ping:
     get:
@@ -830,6 +832,18 @@ paths:
         - Metadata intent (dcl:create-trade)
 
         The trade will be validated against blockchain data and marketplace rules before creation.
+        Only trades signed on the newest off-chain marketplace (OffChainMarketplaceV3) are accepted;
+        the older ones are being retired, and a trade signed on one is refused with a 400.
+        A trade whose `network` is not the network of its `chainId` (ETHEREUM for Ethereum mainnet and
+        Sepolia, MATIC for Polygon and Amoy), or whose `checks.allowedProof` is not a list of at most 64
+        bytes32 values, is refused with a 400 too. So is a trade signed on the chain this environment does
+        not serve for its network: production serves Ethereum mainnet and Polygon, development serves
+        Sepolia and Amoy.
+        Token and item ids are decimal uint256 values without leading zeros. `checks.uses` and the signature
+        indexes are integers up to 2147483647, and `checks.effective` and `checks.expiration` are whole
+        milliseconds up to the end of the year 9999. The NFT of a `public_nft_order` has to be one the
+        marketplace indexes on the trade's network, so one that was just minted can be
+        listed once it is indexed. Anything else is refused with a 400.
       operationId: createTrade
       security:
         - SignedFetch: []
@@ -846,6 +860,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Trade'
+        '400':
+          description: Invalid trade, including one signed on a retired marketplace, whose network does not match its chain, or whose chain this environment does not serve
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           description: Unauthorized - invalid signed fetch
           content:
@@ -925,6 +945,125 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/cancelled-trades:
+    get:
+      tags:
+        - Trades
+      summary: The signer's trades cancelled for a reason that still need re-creating
+      operationId: getCancelledTrades
+      security:
+        - SignedFetch: []
+      description: |
+        The signed-in signer's listings and bids cancelled for the given reason, computed from the trades
+        indexer's event history. With `contract_signature_index_bump`, a trade counts when the marketplace's
+        contract signature index bump is what invalidated it: at that moment it was unexpired, signed against
+        both current indexes, not cancelled by its signer and not used up.
+
+        A trade is left out once its original expiration passes, once the signer re-creates it (same type and
+        asset, on a marketplace the bump didn't reach, whatever became of that re-creation since) or once its
+        asset can no longer be traded (the signer no longer owns the NFT, the item sold out). One row per asset,
+        newest first; total covers every page.
+        Requires a signed fetch from `dcl:marketplace` or `dcl:builder`.
+      parameters:
+        - name: reason
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [contract_signature_index_bump]
+        - name: type
+          in: query
+          description: Only trades of these types; repeat it for several. All types when absent. The total reflects it.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [bid, public_nft_order, public_item_order]
+        - name: first
+          in: query
+          description: Page size, capped at 100.
+          schema:
+            type: integer
+            minimum: 1
+            default: 20
+        - name: skip
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: A page of cancelled trades and how many there are
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, total]
+                properties:
+                  total:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, type, network, chainId, contract, reason, createdAt, expiresAt, cancelledAt, asset, price]
+                      properties:
+                        id:
+                          type: string
+                        type:
+                          type: string
+                          enum: [bid, public_nft_order, public_item_order]
+                        network:
+                          type: string
+                          enum: [ETHEREUM, MATIC]
+                        chainId:
+                          type: integer
+                        contract:
+                          type: string
+                          description: The marketplace the trade was signed against.
+                        reason:
+                          type: string
+                          enum: [contract_signature_index_bump]
+                        createdAt:
+                          type: integer
+                          description: Epoch milliseconds.
+                        expiresAt:
+                          type: integer
+                          description: Epoch milliseconds.
+                        cancelledAt:
+                          type: integer
+                          description: Block time of the event that cancelled the trade, in epoch milliseconds.
+                        asset:
+                          type: object
+                          description: What was listed, or bid on.
+                          required: [contractAddress, tokenId, itemId, name, image]
+                          properties:
+                            contractAddress:
+                              type: string
+                            tokenId:
+                              type: [string, 'null']
+                            itemId:
+                              type: [string, 'null']
+                            name:
+                              type: [string, 'null']
+                            image:
+                              type: [string, 'null']
+                        price:
+                          type: [object, 'null']
+                          description: What the trade asked for, or offered.
+                          required: [assetType, amount]
+                          properties:
+                            assetType:
+                              type: integer
+                              description: 1 for ERC20 (MANA), 2 for USD-pegged MANA.
+                            amount:
+                              type: string
+        '400':
+          description: Missing or invalid signed fetch, unknown reason or an invalid page.
+
   /v1/bids:
     get:
       tags:
@@ -1930,6 +2069,917 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/owners/top:
+    get:
+      tags:
+        - Owners
+      summary: Rank the accounts holding a creator's items
+      operationId: getTopOwners
+      security: []
+      description: |
+        Every account holding NFTs of items whose creator is the given address, aggregated across all of
+        that creator's collections. The creator's own holdings and the zero address are excluded.
+        spentWei is what the account paid, in gross MANA wei, across every sale of the creator's items it
+        bought, first sales and resales alike. The aggregate is cached per creator for ten minutes, so a
+        transfer can take that long to show. A creator too large to aggregate in time gets a 503.
+      parameters:
+        - name: creator
+          in: query
+          required: true
+          description: Creator wallet address (case insensitive).
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: sortBy
+          in: query
+          description: What to rank by. Ties fall back to NFTs held, then most recent acquisition, then address.
+          schema:
+            type: string
+            enum: [nfts, items, collections, recent, spent]
+            default: nfts
+        - name: orderDirection
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: first
+          in: query
+          description: Page size. Values outside 1-100 are clamped rather than rejected.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: skip
+          in: query
+          description: Owners to skip. A negative value is treated as 0.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: A page of owners and the total number of owners
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, total]
+                properties:
+                  total:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [address, nfts, items, collections, lastAcquiredAt, spentWei]
+                      properties:
+                        address:
+                          type: string
+                        nfts:
+                          type: integer
+                        items:
+                          type: integer
+                        collections:
+                          type: integer
+                        lastAcquiredAt:
+                          type: integer
+                          description: When the most recent of these NFTs reached the account, in epoch milliseconds.
+                        spentWei:
+                          type: string
+                          example: '115026000000000000000'
+        '400':
+          description: Missing or invalid creator, sortBy or orderDirection.
+        '503':
+          description: The creator holds too many NFTs to aggregate within the time limit.
+
+  /v1/historical/nfts:
+    post:
+      tags:
+        - Historical
+      summary: List the Ethereum NFTs some accounts held at a past block
+      operationId: getHistoricalNfts
+      security:
+        - HistoricalToken: []
+      description: |
+        Who owned each Ethereum NFT at the given block, read from its last transfer up to that block, for
+        the NFTs the given accounts held then. Estates come with their size at that block. This is what the
+        DAO's voting power strategies read at the block of each proposal.
+
+        Results are ordered by `<contractAddress>-<tokenId>`, the id the subgraphs give these NFTs, so they
+        can be paged with `idGt` as well as with `first` and `skip`. A `category` or some `contractAddresses`
+        are required: the owners at a block are read over every NFT they cover, and kept, so reading them
+        again for another batch of accounts is cheap. A block the chain has not reached, or one less than
+        three minutes old, gets a 503 with a Retry-After, and so does one the marketplace squid (and, for
+        estates, registry-squid) has not indexed yet, or reads when too many are already running.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [block, owners]
+              additionalProperties: false
+              properties:
+                block:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+                  description: The Ethereum block to read the holdings at.
+                owners:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: string
+                    pattern: '^0x[a-fA-F0-9]{40}$'
+                  description: The accounts whose NFTs to list (case insensitive).
+                category:
+                  type: string
+                  enum: [parcel, estate, wearable, ens, emote]
+                contractAddresses:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                    pattern: '^0x[a-fA-F0-9]{40}$'
+                itemTypes:
+                  type: array
+                  maxItems: 5
+                  items:
+                    type: string
+                    enum: [undefined, wearable_v1, wearable_v2, smart_wearable_v1, emote_v1]
+                  description: For wearables and emotes.
+                estateSizeGt:
+                  type: integer
+                  description: Only estates whose size at the block is above this.
+                idGt:
+                  type: string
+                  description: |
+                    Only NFTs whose `<contractAddress>-<tokenId>` sorts after this, in lowercase and without the
+                    category prefix the marketplace subgraph puts in its ids (`estate-<contractAddress>-<tokenId>`).
+                first:
+                  type: integer
+                  minimum: 0
+                  maximum: 1000
+                  default: 100
+                skip:
+                  type: integer
+                  minimum: 0
+                  default: 0
+      responses:
+        '200':
+          description: A page of the NFTs the accounts held at the block
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [contractAddress, tokenId, category, owner, itemType, searchWearableRarity, searchEstateSize]
+                      properties:
+                        contractAddress:
+                          type: string
+                        tokenId:
+                          type: string
+                        category:
+                          type: string
+                        owner:
+                          type: string
+                        itemType:
+                          type: [string, 'null']
+                        searchWearableRarity:
+                          type: [string, 'null']
+                        searchEstateSize:
+                          type: [integer, 'null']
+                          description: For estates, the size at the block; null for anything else.
+        '400':
+          description: Invalid request body, or neither a category nor contracts to narrow it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: The token is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: The holdings could not be read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: |
+            The block is too recent, or a squid has not indexed it yet (`code` is `block-too-recent`); too
+            many reads are running (`code` is `busy`); or the RPC or a squid's indexed height did not answer
+            (`code` is `unavailable`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  code:
+                    type: string
+                    enum: [block-too-recent, busy, unavailable]
+                  message:
+                    type: string
+  /v1/historical/estates:
+    post:
+      tags:
+        - Historical
+      summary: Get the size of some estates at a past block
+      operationId: getHistoricalEstates
+      security:
+        - HistoricalToken: []
+      description: |
+        The size of each given estate at the given block: the parcels added to it up to then, minus those
+        removed. Estates that had no parcel added or removed by the block are left out. Results are ordered
+        by token id as a string. A block the chain has not reached, one less than three minutes old, or one
+        registry-squid has not indexed yet, gets a 503 with a Retry-After.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [block, tokenIds]
+              additionalProperties: false
+              properties:
+                block:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+                tokenIds:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: string
+                    pattern: '^[0-9]{1,78}$'
+                sizeGt:
+                  type: integer
+                  description: Only estates whose size at the block is above this.
+                first:
+                  type: integer
+                  minimum: 0
+                  maximum: 1000
+                  default: 100
+                skip:
+                  type: integer
+                  minimum: 0
+                  default: 0
+      responses:
+        '200':
+          description: A page of the estates and their size at the block
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [tokenId, size]
+                      properties:
+                        tokenId:
+                          type: string
+                        size:
+                          type: integer
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: The token is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: The holdings could not be read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: |
+            The block is too recent, or a squid has not indexed it yet (`code` is `block-too-recent`); too
+            many reads are running (`code` is `busy`); or the RPC or a squid's indexed height did not answer
+            (`code` is `unavailable`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  code:
+                    type: string
+                    enum: [block-too-recent, busy, unavailable]
+                  message:
+                    type: string
+  /v1/historical/rental-assets:
+    post:
+      tags:
+        - Historical
+      summary: List the LAND and estates some accounts had in the Rentals contract at a past block
+      operationId: getHistoricalRentalAssets
+      security:
+        - HistoricalToken: []
+      description: |
+        The assets the given lessors had put in the Rentals contract and not claimed back by the given
+        block. An asset claimed back by then has no lessor any more, as on the rentals subgraph, so it is
+        never listed for one, and `isClaimed: true` lists nothing. Results are ordered by
+        `<contractAddress>-<tokenId>`. A block the chain has not reached, one less than three minutes old,
+        or one registry-squid has not indexed yet, gets a 503 with a Retry-After.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [block, lessors]
+              additionalProperties: false
+              properties:
+                block:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+                lessors:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: string
+                    pattern: '^0x[a-fA-F0-9]{40}$'
+                contractAddresses:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                    pattern: '^0x[a-fA-F0-9]{40}$'
+                isClaimed:
+                  type: boolean
+                first:
+                  type: integer
+                  minimum: 0
+                  maximum: 1000
+                  default: 100
+                skip:
+                  type: integer
+                  minimum: 0
+                  default: 0
+      responses:
+        '200':
+          description: A page of the assets in the Rentals contract at the block
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [contractAddress, tokenId, lessor, isClaimed]
+                      properties:
+                        contractAddress:
+                          type: string
+                        tokenId:
+                          type: string
+                        lessor:
+                          type: [string, 'null']
+                        isClaimed:
+                          type: boolean
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: The token is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: The holdings could not be read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: |
+            The block is too recent, or a squid has not indexed it yet (`code` is `block-too-recent`); too
+            many reads are running (`code` is `busy`); or the RPC or a squid's indexed height did not answer
+            (`code` is `unavailable`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  code:
+                    type: string
+                    enum: [block-too-recent, busy, unavailable]
+                  message:
+                    type: string
+  /v1/historical/third-parties:
+    post:
+      tags:
+        - Historical
+      summary: List third parties as they were at a past Polygon block
+      operationId: getHistoricalThirdParties
+      security:
+        - HistoricalToken: []
+      description: |
+        Each third party asked for, with the merkle root and approval its last review up to the given
+        Polygon block left it. A third party is approved only by a review, so one never reviewed by the
+        block is not listed. Content servers read the root of an approved third party at the block a
+        wearable was deployed at. Results are ordered by id. A block registry-squid has not finalized yet,
+        usually a few seconds old, gets a 503 with a Retry-After.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [block, ids]
+              additionalProperties: false
+              properties:
+                block:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+                ids:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: string
+                    pattern: '^[!-~]{1,256}$'
+                isApproved:
+                  type: boolean
+                first:
+                  type: integer
+                  minimum: 0
+                  maximum: 1000
+                  default: 100
+                skip:
+                  type: integer
+                  minimum: 0
+                  default: 0
+      responses:
+        '200':
+          description: A page of the third parties at the block
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, root, isApproved]
+                      properties:
+                        id:
+                          type: string
+                        root:
+                          type: string
+                        isApproved:
+                          type: boolean
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: The token is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: The third parties could not be read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: |
+            registry-squid has not finalized the block yet (`code` is `block-too-recent`); or its height or
+            the third parties' reviews could not be read (`code` is `unavailable`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  code:
+                    type: string
+                    enum: [block-too-recent, busy, unavailable]
+                  message:
+                    type: string
+  /v1/historical/head:
+    post:
+      tags:
+        - Historical
+      summary: Get the block a squid has indexed up to on a chain
+      operationId: getHistoricalHead
+      security:
+        - HistoricalToken: []
+      description: |
+        The highest block the live deployment of a squid has indexed on a chain, hot or finalized, with
+        its hash and timestamp. The subgraph gateway answers a subgraph's `_meta { block }` with it. It is
+        read again every few seconds. It is the chain's processor's head, or with `processor: vesting`
+        that of registry-squid's vesting processor, which reads Ethereum apart. The timestamp comes from
+        the chain's RPC, read by the block's hash, and is null when the RPC does not answer for it. A squid that has not indexed any block yet, or whose state cannot
+        be read for now, gets a 503 with a Retry-After.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [squid, chain]
+              additionalProperties: false
+              properties:
+                squid:
+                  type: string
+                  enum: [marketplace, registry]
+                chain:
+                  type: string
+                  enum: [ethereum, polygon]
+                processor:
+                  type: [string, 'null']
+                  enum: [vesting, null]
+                  description: A processor other than the chain's; `vesting` is registry-squid's, on Ethereum
+      responses:
+        '200':
+          description: The block the squid has indexed up to
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required: [number, hash, timestamp]
+                    properties:
+                      number:
+                        type: integer
+                      hash:
+                        type: string
+                      timestamp:
+                        type: [integer, 'null']
+                        description: Seconds
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: The token is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: The squid's state is not where it should be, or it has no such processor on the chain
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The squid has not indexed any block yet, or its state could not be read (`code` is `unavailable`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  code:
+                    type: string
+                    enum: [unavailable]
+                  message:
+                    type: string
+  /v1/rates/mana-usd:
+    get:
+      tags:
+        - Sales
+      summary: Daily closing MANA/USD rates
+      operationId: getManaUsdRates
+      security: []
+      description: |
+        The closing MANA/USD rate of each UTC day between two instants, read from the Chainlink MANA/USD feed
+        on Polygon (the last round written that day) and stored by a background job. The feed starts on
+        2021-07-08, so earlier days are never returned. Days not yet stored are simply absent.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inclusive start in epoch milliseconds; its UTC day is the first day returned. At most 8640000000000000.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 8640000000000000
+        - name: to
+          in: query
+          required: true
+          description: Inclusive end in epoch milliseconds; at most 15 years after from.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 8640000000000000
+      responses:
+        '200':
+          description: One rate per stored day, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [day, usd]
+                      properties:
+                        day:
+                          type: string
+                          format: date
+                          example: '2026-09-25'
+                        usd:
+                          type: string
+                          description: USD per MANA at the oracle's precision.
+                          example: '0.09302823'
+        '400':
+          description: Missing, malformed or reversed bounds, or a range over 15 years.
+
+  /v1/sales/royalties:
+    get:
+      tags:
+        - Sales
+      summary: A creator's resales and the royalty each paid
+      operationId: getCreatorRoyalties
+      security: []
+      description: |
+        Every resale (order or bid sale) of an item the address created, whoever sold it, newest first. Each
+        row carries the royalty the marketplace sent in that trade and who received it: the item's beneficiary
+        when one is set, else the creator. Amounts are gross MANA wei as decimal strings. total and
+        royaltiesWei cover the whole window, not only the page.
+      parameters:
+        - name: creator
+          in: query
+          required: true
+          description: Creator wallet address (case insensitive).
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: from
+          in: query
+          description: Inclusive start in epoch milliseconds; must not exceed to.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 8640000000000000
+        - name: to
+          in: query
+          description: Inclusive end in epoch milliseconds.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 8640000000000000
+        - name: first
+          in: query
+          description: Page size, capped at 100.
+          schema:
+            type: integer
+            minimum: 1
+            default: 20
+        - name: skip
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: A page of resales, the number in the window and their royalty total
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, total, royaltiesWei]
+                properties:
+                  total:
+                    type: integer
+                  royaltiesWei:
+                    type: string
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, timestamp, contractAddress, itemId, tokenId, priceWei, royaltyWei, collector, buyer, seller, network]
+                      properties:
+                        id:
+                          type: string
+                        timestamp:
+                          type: integer
+                          description: Epoch milliseconds.
+                        contractAddress:
+                          type: string
+                        itemId:
+                          type: [string, 'null']
+                        tokenId:
+                          type: string
+                        priceWei:
+                          type: string
+                        royaltyWei:
+                          type: string
+                          description: Zero for trades that paid none, such as those before royalties were enforced.
+                        collector:
+                          type: [string, 'null']
+                          description: Who received the royalty; null when the trade did not record one.
+                        buyer:
+                          type: string
+                        seller:
+                          type: string
+                        network:
+                          type: string
+        '400':
+          description: Missing or invalid creator, malformed or reversed bounds, or an invalid page.
+
+  /v1/sales/summary:
+    get:
+      tags:
+        - Sales
+      summary: Aggregate a seller's completed sales
+      operationId: getSalesSummary
+      security: []
+      description: |
+        Returns unpaginated aggregates from the same sales source as /v1/sales.
+        The sales counted are those of /v1/sales?creator=seller: every sale seller made, plus the first sales
+        of the items seller is the creator of today, including those recorded under a previous creator before
+        a creatorship transfer to seller.
+        All amounts are gross MANA wei encoded as decimal strings, including sales paid in Credits.
+        The optional inclusive millisecond bounds apply to totals, collections and royalties.
+        byItem counts only the lifetime mint sales in that set, ignoring both bounds; resales are excluded
+        so the count can be subtracted from totalSupply to estimate copies minted without a sale.
+        Items without mint sales are omitted. byItem may remain populated when the window has no sales.
+        Royalties count order/bid sales of items whose creator is seller, regardless of who sold them.
+        volumeWei is resale volume, not the actual royalty payout. Creator resale activity can be
+        nonzero even if the address has no direct sales. Otherwise absent activity returns zeros and empty arrays.
+      parameters:
+        - name: seller
+          in: query
+          required: true
+          description: Seller wallet address (case insensitive).
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: from
+          in: query
+          description: Inclusive start in epoch milliseconds; must not exceed to.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        - name: to
+          in: query
+          description: Inclusive end in epoch milliseconds.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+      responses:
+        '200':
+          description: Sales summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [total, mints, resales, earnedWei, earnedUsd, unpricedSales, byCollection, byItem, royalties]
+                    properties:
+                      total:
+                        type: integer
+                      mints:
+                        type: integer
+                      resales:
+                        type: integer
+                      earnedWei:
+                        type: string
+                        example: '115026000000000000000'
+                      earnedUsd:
+                        type: string
+                        description: Earnings in USD, each sale at the closing MANA/USD rate of its UTC day (see /v1/rates/mana-usd). Sales on a day with no stored rate add nothing.
+                        example: '10.720981'
+                      unpricedSales:
+                        type: integer
+                        description: Sales in the window on a day with no stored rate, which earnedUsd leaves out.
+                      byCollection:
+                        type: array
+                        items:
+                          type: object
+                          required: [contractAddress, sold, earnedWei, earnedUsd, unpricedSales]
+                          properties:
+                            contractAddress:
+                              type: string
+                            sold:
+                              type: integer
+                            earnedWei:
+                              type: string
+                            earnedUsd:
+                              type: string
+                            unpricedSales:
+                              type: integer
+                              description: This collection's sales on a day with no stored rate, which its earnedUsd leaves out.
+                      byItem:
+                        type: array
+                        items:
+                          type: object
+                          required: [contractAddress, itemId, soldLifetime]
+                          properties:
+                            contractAddress:
+                              type: string
+                            itemId:
+                              type: string
+                            soldLifetime:
+                              type: integer
+                      royalties:
+                        type: object
+                        required: [resales, volumeWei, royaltiesWei]
+                        properties:
+                          resales:
+                            type: integer
+                          volumeWei:
+                            type: string
+                          royaltiesWei:
+                            type: string
+                            description: What those resales actually paid in royalties, from each trade's royalty cut.
+        '400':
+          description: Missing or invalid seller, invalid timestamps, or reversed time window.
+
   /v1/sales:
     get:
       tags:
@@ -2012,6 +3062,18 @@ paths:
           schema:
             type: string
             example: '0x1234567890abcdef1234567890abcdef12345678'
+        - name: creator
+          in: query
+          required: false
+          description: |
+            Filter to the sales that count as this creator's own: every sale the address made, plus the first
+            sales (mints) of the items it is the creator of today. A mint's seller is the item's creator at sale
+            time, so after a collection's creatorship is transferred, its earlier mints stay under the previous
+            creator; this filter also returns them for the current one. Combined with seller, both apply.
+            Rejected with 400 when it is not an address.
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
         - name: buyer
           in: query
           required: false
@@ -3132,6 +4194,12 @@ paths:
                 $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
+    HistoricalToken:
+      type: http
+      scheme: bearer
+      description: |
+        The token of the subgraph worker, the only caller of the /v1/historical endpoints (HISTORICAL_API_TOKEN).
+        Without one configured, those endpoints are off.
     SignedFetch:
       type: http
       scheme: bearer

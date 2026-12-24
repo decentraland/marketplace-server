@@ -1,17 +1,24 @@
 import SQL from 'sql-template-strings'
-import { Event, Trade, TradeAssetDirection, TradeAssetType, TradeCreation, TradeType } from '@dcl/schemas'
-import { ContractName, getContract } from 'decentraland-transactions'
+import { Event, Trade, TradeAsset, TradeAssetDirection, TradeAssetType, TradeCreation, TradeType } from '@dcl/schemas'
 import { fromDbTradeAndDBTradeAssetWithValueListToTrade } from '../../adapters/trades/trades'
+import { getNetworkChainId, getNetworkOfChainId } from '../../logic/chainIds'
 import { isErrorWithMessage } from '../../logic/errors'
-import { recreateTradesMaterializedView } from '../../logic/trades/materialized-view'
-import { validateAssetOwnership, validateTradeSignature } from '../../logic/trades/utils'
+import {
+  flushTradesMaterializedViewIfDirty,
+  forceFlushTradesMaterializedView,
+  recreateTradesMaterializedView
+} from '../../logic/trades/materialized-view'
+import { NEW_TRADE_CONTRACT_NAME, resolveTradeSignature, validateAssetOwnership } from '../../logic/trades/utils'
 import { AppComponents } from '../../types'
 import {
+  DeprecatedMarketplaceContractError,
   InvalidTradeSignatureError,
   TradeAlreadyExpiredError,
   TradeEffectiveAfterExpirationError,
   InvalidTradeStructureError,
   InvalidTradeSignerError,
+  InvalidTradeNetworkError,
+  TradeChainNotServedError,
   TradeNotFoundError,
   EventNotGeneratedError,
   TradeNotFoundBySignatureError,
@@ -22,6 +29,8 @@ import {
   getInsertTradeAssetQuery,
   getInsertTradeAssetValueByTypeQuery,
   getInsertTradeQuery,
+  getItemIdByTokenIdQuery,
+  getOtherOpenListingForItemQuery,
   getTradeAssetsWithValuesByHashedSignatureQuery,
   getTradeAssetsWithValuesByIdQuery,
   getTradesByAddressQuery
@@ -54,8 +63,10 @@ type TradeWithAssetRow = {
   item_id: string | null
 }
 
-export function createTradesComponent(components: Pick<AppComponents, 'dappsDatabase' | 'eventPublisher' | 'logs'>): ITradesComponent {
-  const { dappsDatabase: pg, eventPublisher, logs } = components
+export function createTradesComponent(
+  components: Pick<AppComponents, 'dappsDatabase' | 'eventPublisher' | 'logs' | 'shopNotifier'>
+): ITradesComponent {
+  const { dappsDatabase: pg, eventPublisher, logs, shopNotifier } = components
   const logger = logs.getLogger('Trades component')
 
   async function getTrades() {
@@ -156,6 +167,17 @@ export function createTradesComponent(components: Pick<AppComponents, 'dappsData
       throw new InvalidTradeSignerError()
     }
 
+    // An unknown chain or network matches nothing.
+    if (getNetworkOfChainId(trade.chainId) !== trade.network) {
+      throw new InvalidTradeNetworkError()
+    }
+
+    // Each environment serves one chain per network (ETHEREUM_CHAIN_ID, POLYGON_CHAIN_ID): mainnet and
+    // Polygon in production, Sepolia and Amoy in development.
+    if (trade.chainId !== getNetworkChainId(trade.network)) {
+      throw new TradeChainNotServedError()
+    }
+
     // validate trade type
     if (!(await validateTradeByType(trade, pg))) {
       throw new InvalidTradeStructureError(trade.type)
@@ -170,9 +192,17 @@ export function createTradesComponent(components: Pick<AppComponents, 'dappsData
       throw new InvalidTradeSignatureError()
     }
 
-    // validate signature
-    if (!validateTradeSignature(trade, signer)) {
+    // Validate the signature. Resolving it also reports WHICH marketplace version signed it, which is
+    // what the trade's contract and EIP-712 digest have to be recorded from — a trade signed against V3
+    // has a different digest than the same trade signed against V2.
+    const signatureMatch = resolveTradeSignature(trade, signer)
+    if (!signatureMatch) {
       throw new InvalidTradeSignatureError()
+    }
+
+    // Older marketplaces are being retired; only trades on the newest one are taken.
+    if (signatureMatch.contractName !== NEW_TRADE_CONTRACT_NAME) {
+      throw new DeprecatedMarketplaceContractError(signatureMatch.contractName, NEW_TRADE_CONTRACT_NAME)
     }
 
     // validate right ownership
@@ -180,11 +210,12 @@ export function createTradesComponent(components: Pick<AppComponents, 'dappsData
       throw new InvalidOwnerError()
     }
 
-    const tradeContract = getContract(ContractName.OffChainMarketplaceV2, trade.chainId)
-
     const insertedTrade = await pg.withTransaction(
       async client => {
-        const query = getInsertTradeQuery({ ...trade, contract: tradeContract.address }, signer)
+        const query = getInsertTradeQuery(
+          { ...trade, contract: signatureMatch.contract.address, tradeDigest: signatureMatch.cancellationDigest },
+          signer
+        )
         const insertedTrade = await client.query<DBTrade>(query)
         const assets = await Promise.all(
           [
@@ -218,7 +249,81 @@ export function createTradesComponent(components: Pick<AppComponents, 'dappsData
       logger.error(`Could not trigger trade creation event for trade type ${trade.type}`, isErrorWithMessage(e) ? e.message : (e as any))
     }
 
+    // Best-effort, fire-and-forget: tell the Shop waitlist when this listing makes the item go on sale.
+    // The trade is already persisted, so we deliberately do NOT await — the ping (a couple of queries +
+    // up to a 2s HTTP timeout) must not delay the trade response. Errors are swallowed here and inside
+    // the notifier, so it can never affect trade creation.
+    void notifyShopIfItemGoesOnSale(insertedTrade).catch((e: unknown) =>
+      logger.error(`Could not notify shop waitlist for trade ${insertedTrade.id}`, isErrorWithMessage(e) ? e.message : (e as any))
+    )
+
+    // Reflect this listing in mv_trades now, rather than up to 30s from now.
+    //
+    // Every read of a listing's price goes through that view (`/v1/items` and the catalog both read
+    // `trade_price` from it), and the signer's next request is one of those reads. The debounce the
+    // triggers share is sized for the squid's write firehose, so under it a just-created listing showed
+    // as not-for-sale — the Builder rendered `◈ 0.0` — until an unrelated write happened to reopen the
+    // gate. See forceFlushTradesMaterializedView.
+    //
+    // NOT awaited, following the notifier above: the trade is already committed, and a ~2s REFRESH must
+    // not be charged to the request that created it. The tradeoff is a much smaller race — a read landing
+    // inside that refresh can still miss it — where the previous behaviour was a 30s certainty.
+    //
+    // Listings only. The view's own body inner-joins a CTE filtered to
+    // `type IN ('public_item_order', 'public_nft_order')`, so a bid can never appear in it and refreshing
+    // for one would be seconds of I/O for a row that does not exist.
+    if (insertedTrade.type === TradeType.PUBLIC_ITEM_ORDER || insertedTrade.type === TradeType.PUBLIC_NFT_ORDER) {
+      void forceFlushTradesMaterializedView(pg).catch((e: unknown) =>
+        logger.error(
+          `Could not refresh the trades materialized view after creating trade ${insertedTrade.id}`,
+          isErrorWithMessage(e) ? e.message : (e as any)
+        )
+      )
+    }
+
     return insertedTrade
+  }
+
+  // Notifies the Shop that an item transitioned from not-for-sale to on-sale, so it can email its
+  // waitlist. Only listings qualify (primary re-list via PUBLIC_ITEM_ORDER or secondary via
+  // PUBLIC_NFT_ORDER); bids and everything else return early. Skips when the item already had another
+  // open listing (it was already on sale) and when the item id cannot be resolved (never guesses).
+  async function notifyShopIfItemGoesOnSale(trade: Trade): Promise<void> {
+    if (trade.type !== TradeType.PUBLIC_ITEM_ORDER && trade.type !== TradeType.PUBLIC_NFT_ORDER) {
+      return
+    }
+
+    const sentAsset: TradeAsset | undefined = trade.sent[0]
+    if (!sentAsset) {
+      return
+    }
+    const contractAddress = sentAsset.contractAddress
+
+    // Resolve the item id of the asset being listed.
+    let itemId: string | undefined
+    if (sentAsset.assetType === TradeAssetType.COLLECTION_ITEM) {
+      // Primary re-list: the sold asset is the collection item itself, so its item id is direct.
+      itemId = sentAsset.itemId
+    } else if (sentAsset.assetType === TradeAssetType.ERC721) {
+      // Secondary listing: the sold asset is an ERC721 token; resolve it to the item id it was minted
+      // from via the squid `nft` table (same contract_address + token_id join the trade queries use).
+      const result = await pg.query<{ item_id: string | null }>(getItemIdByTokenIdQuery(contractAddress, sentAsset.tokenId))
+      itemId = result.rows[0]?.item_id ?? undefined
+    }
+
+    // Can't resolve an item id -> skip rather than guess.
+    if (!itemId) {
+      return
+    }
+
+    // Transition check: only ping on a real not-for-sale -> on-sale change. If any OTHER open listing of
+    // the same item already exists, the item was already on sale, so skip.
+    const otherOpen = await pg.query(getOtherOpenListingForItemQuery(contractAddress, itemId, trade.id))
+    if (otherOpen.rowCount && otherOpen.rowCount > 0) {
+      return
+    }
+
+    await shopNotifier.notifyItemOnSale({ contractAddress, itemId })
   }
 
   async function getTrade(id: string) {
@@ -256,12 +361,21 @@ export function createTradesComponent(components: Pick<AppComponents, 'dappsData
     await recreateTradesMaterializedView(pg)
   }
 
+  async function flushMaterializedViewIfDirty() {
+    const refreshed = await flushTradesMaterializedViewIfDirty(pg)
+    if (refreshed) {
+      logger.info('Flushed a debounced trades materialized view refresh')
+    }
+    return refreshed
+  }
+
   return {
     getTrades,
     getTradesByAddress,
     addTrade,
     getTrade,
     getTradeAcceptedEvent,
-    recreateMaterializedView
+    recreateMaterializedView,
+    flushMaterializedViewIfDirty
   }
 }

@@ -1,4 +1,3 @@
-import { Request } from 'node-fetch'
 import { ChainId, Event, Events, Trade, TradeCreation } from '@dcl/schemas'
 import {
   addTradeHandler,
@@ -8,10 +7,17 @@ import {
 } from '../../src/controllers/handlers/trades-handler'
 import {
   DuplicatedBidError,
+  DuplicateNFTOrderError,
+  DuplicateItemOrderError,
   EstateContractNotFoundForChainId,
   InvalidEstateTrade,
   EventNotGeneratedError,
   InvalidTradeSignatureError,
+  DeprecatedMarketplaceContractError,
+  InvalidOwnerError,
+  InvalidTradeNetworkError,
+  NFTNotIndexedError,
+  TradeChainNotServedError,
   InvalidTradeStructureError,
   TradeAlreadyExpiredError,
   TradeEffectiveAfterExpirationError,
@@ -33,6 +39,7 @@ describe('when handling the creation of a new trade', () => {
       components: {
         trades: {
           recreateMaterializedView: jest.fn().mockResolvedValue({}),
+          flushMaterializedViewIfDirty: jest.fn().mockResolvedValue(false),
           getTrades: jest.fn().mockResolvedValue({ data: [], count: 0 }),
           getTradesByAddress: jest.fn().mockResolvedValue({ data: [] }),
           addTrade: jest.fn().mockResolvedValue({}),
@@ -95,13 +102,24 @@ describe('when handling the creation of a new trade', () => {
       { errorName: 'TradeEffectiveAfterExpirationError', error: new TradeEffectiveAfterExpirationError(), code: StatusCode.BAD_REQUEST },
       { errorName: 'InvalidTradeStructureError', error: new InvalidTradeStructureError('bid'), code: StatusCode.BAD_REQUEST },
       { errorName: 'InvalidTradeSignatureError', error: new InvalidTradeSignatureError(), code: StatusCode.BAD_REQUEST },
+      { errorName: 'InvalidOwnerError', error: new InvalidOwnerError(), code: StatusCode.BAD_REQUEST },
+      { errorName: 'NFTNotIndexedError', error: new NFTNotIndexedError(), code: StatusCode.BAD_REQUEST },
+      { errorName: 'InvalidTradeNetworkError', error: new InvalidTradeNetworkError(), code: StatusCode.BAD_REQUEST },
+      { errorName: 'TradeChainNotServedError', error: new TradeChainNotServedError(), code: StatusCode.BAD_REQUEST },
+      {
+        errorName: 'DeprecatedMarketplaceContractError',
+        error: new DeprecatedMarketplaceContractError('OffChainMarketplaceV2', 'OffChainMarketplaceV3'),
+        code: StatusCode.BAD_REQUEST
+      },
       { errorName: 'EstateTradeWithoutFingerprintError', error: new InvalidEstateTrade(), code: StatusCode.BAD_REQUEST },
       {
         errorName: 'EstateContractNotFoundForChainId',
         error: new EstateContractNotFoundForChainId(ChainId.AVALANCHE_MAINNET),
         code: StatusCode.BAD_REQUEST
       },
-      { errorName: 'DuplicatedBidError', error: new DuplicatedBidError(), code: StatusCode.CONFLICT }
+      { errorName: 'DuplicatedBidError', error: new DuplicatedBidError(), code: StatusCode.CONFLICT },
+      { errorName: 'DuplicateNFTOrderError', error: new DuplicateNFTOrderError(), code: StatusCode.CONFLICT },
+      { errorName: 'DuplicateItemOrderError', error: new DuplicateItemOrderError(), code: StatusCode.CONFLICT }
     ])('and the error is an instance of $errorName', ({ error, code }) => {
       beforeEach(() => {
         body = { type: 'bid' } as TradeCreation
@@ -165,6 +183,7 @@ describe('when handling the retrieval of a trade', () => {
         components: {
           trades: {
             recreateMaterializedView: jest.fn().mockResolvedValue({}),
+            flushMaterializedViewIfDirty: jest.fn().mockResolvedValue(false),
             getTrades: jest.fn().mockResolvedValue({ data: [], count: 0 }),
             getTradesByAddress: jest.fn().mockResolvedValue({ data: [] }),
             addTrade: jest.fn().mockResolvedValue({}),
@@ -201,6 +220,7 @@ describe('when handling the retrieval of a trade', () => {
         components: {
           trades: {
             recreateMaterializedView: jest.fn().mockResolvedValue({}),
+            flushMaterializedViewIfDirty: jest.fn().mockResolvedValue(false),
             getTrades: jest.fn().mockResolvedValue({ data: [], count: 0 }),
             getTradesByAddress: jest.fn().mockResolvedValue({ data: [] }),
             addTrade: jest.fn().mockResolvedValue({}),
@@ -238,6 +258,7 @@ describe('when handling the retrieval of a trade', () => {
         components: {
           trades: {
             recreateMaterializedView: jest.fn().mockResolvedValue({}),
+            flushMaterializedViewIfDirty: jest.fn().mockResolvedValue(false),
             getTrades: jest.fn().mockResolvedValue({ data: [], count: 0 }),
             getTradesByAddress: jest.fn().mockResolvedValue({ data: [] }),
             addTrade: jest.fn().mockResolvedValue({}),
@@ -272,6 +293,7 @@ describe('when handling the retrieval of a trade accepted event', () => {
       components: {
         trades: {
           recreateMaterializedView: jest.fn().mockResolvedValue({}),
+          flushMaterializedViewIfDirty: jest.fn().mockResolvedValue(false),
           getTrades: jest.fn().mockResolvedValue({ data: [], count: 0 }),
           getTradesByAddress: jest.fn().mockResolvedValue({ data: [] }),
           addTrade: jest.fn().mockResolvedValue({}),
@@ -362,6 +384,7 @@ describe('when handling the retrieval of a trade accepted event', () => {
         components: {
           trades: {
             recreateMaterializedView: recreateMaterializedViewMock,
+            flushMaterializedViewIfDirty: jest.fn().mockResolvedValue(false),
             getTrades: jest.fn(),
             getTradesByAddress: jest.fn(),
             addTrade: jest.fn(),

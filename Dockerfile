@@ -1,12 +1,12 @@
 ARG RUN
 
-FROM node:24-alpine as builderenv
+FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 as builderenv
 
 WORKDIR /app
 
 # some packages require a build step
 RUN apk update
-RUN apk add --no-cache py3-setuptools python3-dev build-base g++ make py3-pip libpng-dev jpeg-dev pango-dev cairo-dev giflib-dev librsvg-dev
+RUN apk add --no-cache py3-setuptools python3-dev build-base g++ make py3-pip
 
 # install dependencies
 COPY package.json /app/package.json
@@ -23,10 +23,10 @@ RUN npm install --only=production --ignore-scripts
 
 ########################## END OF BUILD STAGE ##########################
 
-FROM node:24-alpine
+FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
 
 RUN apk update
-RUN apk add --no-cache tini libpng jpeg cairo pango giflib librsvg-dev
+RUN apk add --no-cache tini
 
 # NODE_ENV is used to configure some runtime options, like JSON logger
 ENV NODE_ENV production

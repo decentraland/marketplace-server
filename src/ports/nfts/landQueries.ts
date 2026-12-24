@@ -1,10 +1,47 @@
 import SQL, { SQLStatement } from 'sql-template-strings'
 import { NFTSortBy } from '@dcl/schemas'
 import { MARKETPLACE_SQUID_SCHEMA } from '../../constants'
-import { getTradesCTE } from '../catalog/queries'
+import { getExcludeBrokenEstateTradesWhere, getTradesCTE } from '../catalog/queries'
 import { getWhereStatementFromFilters } from '../utils'
 import { getNFTLimitAndOffsetStatement } from './queries'
 import { GetNFTsFilters } from './types'
+
+/**
+ * ORDER BY for a context where the only table in scope is `nft`.
+ *
+ * `order_created_at` is COMPUTED — a GREATEST() over the nft's cached listing date and the live
+ * order/trade the query joins in further down. The pre-selection CTEs read the nft table alone, so naming
+ * it there is a hard SQL error rather than a wrong order: `/v1/nfts?category=parcel&sortBy=recently_listed`
+ * (no isOnSale) answered HTTP 400, `column "order_created_at" does not exist`, for every LAND browse that
+ * was not filtered to on-sale. The nft table's own cached column is what that context can sort on.
+ */
+/**
+ * WHAT A LAND SEARCH HAS TO MATCH.
+ *
+ * `search_text` is not a name: it holds the coordinates, the name and the description, so `similarity()`
+ * over the whole string is dominated by everything the reader did not type. A parcel described as "next to
+ * the genesis plaza" scores 0.154 against a 0.3 threshold and does not match, while the short "mom @
+ * genesis" scores 0.667 and does. Measured on the LAND on sale on production: of 6 whose text contains
+ * "genesis", 2 matched; "road" matched 0 of 15, "dragon" 5 of 10, "museum" 0 of 1.
+ *
+ * `<%` (word_similarity) scores the BEST matching run of words inside the text instead of the text as a
+ * whole, which is what a reader typing one word means. It is not a replacement though — it is stricter on
+ * multi-word input, where the whole-string measure is the forgiving one: "vegas city" finds 4 through `%`
+ * and 1 through `<%`. So both, OR-ed: every term keeps everything it already found and gains what the
+ * other operator sees. Measured over the same set — road 0→15, dragon 5→10, corner 1→4, genesis 2→6,
+ * museum 0→1, "vegas city" 4→4 (unchanged), and nothing anywhere went down.
+ */
+export function getLandSearchWhere(column: string, search: string): SQLStatement {
+  return SQL`(`
+    .append(column)
+    .append(SQL` % ${search} OR ${search} <% `)
+    .append(column)
+    .append(SQL`)`)
+}
+
+export function getNFTsSortByOverNFTTable(sortBy?: NFTSortBy) {
+  return sortBy === NFTSortBy.RECENTLY_LISTED ? SQL` ORDER BY search_order_created_at DESC NULLS LAST ` : getNFTsSortBy(sortBy)
+}
 
 export function getNFTsSortBy(sortBy?: NFTSortBy) {
   switch (sortBy) {
@@ -61,7 +98,7 @@ function getAllLANDWheres(filters: GetNFTsFilters & { rentalAssetsIds?: string[]
   const FILTER_MIN_ESTATE_SIZE = minEstateSize ? SQL` search_estate_size >= ${minEstateSize} ` : SQL` search_estate_size > 0 `
   const FILTER_MAX_ESTATE_SIZE = maxEstateSize ? SQL` search_estate_size <= ${maxEstateSize} ` : null
   const FILTER_BY_IDS = ids?.length ? SQL` id = ANY (${ids}) ` : null
-  const FILTER_BY_SEARCH = search ? SQL` search_text % ${search} ` : null
+  const FILTER_BY_SEARCH = search ? getLandSearchWhere('search_text', search) : null
   const FILTER_CATEGORY = filters.category ? SQL`category = ${filters.category}` : null
 
   return {
@@ -90,7 +127,6 @@ function getOpenOrderNFTsCTE(filters: GetNFTsFilters): SQLStatement {
 
   const {
     FILTER_BY_MAX_PLAZA_DISTANCE,
-    FILTER_BY_SEARCH,
     FILTER_MAX_ESTATE_SIZE,
     FILTER_MIN_ESTATE_SIZE,
     FILTER_BY_MIN_ORDER_PRICE,
@@ -104,7 +140,10 @@ function getOpenOrderNFTsCTE(filters: GetNFTsFilters): SQLStatement {
     FILTER_MIN_ESTATE_SIZE,
     FILTER_MAX_ESTATE_SIZE,
     FILTER_BY_MAX_PLAZA_DISTANCE,
-    FILTER_BY_SEARCH,
+    // No search here: this CTE is one RAIL of the union, and the term is matched once over the union
+    // below, where both rails are joined back to the nft. Filtering here as well is the same trigram
+    // scan run twice for the order rail, over a 5.4M-row table, for a result the outer predicate already
+    // decides — and it left the query saying two different things about where search belongs.
     FILTER_BY_MIN_ORDER_PRICE,
     FILTER_BY_MAX_ORDER_PRICE
   ])
@@ -138,6 +177,11 @@ function getOpenTradesCTE(filters: GetNFTsFilters): SQLStatement {
           OR ((assets->'received'->>'nft_id') IS NOT NULL))
         AND (((assets->'received'->>'amount') IS NOT NULL)
           OR ((assets->'sent'->>'amount') IS NOT NULL))`,
+    // Drop Estate sell orders left non-executable by the EstateRegistry upgrade,
+    // but only from the public browse feed. When the query is owner-scoped
+    // (My Assets), keep them so the owner still sees their now-invalid listing
+    // and knows to re-create it.
+    filters.owner ? null : getExcludeBrokenEstateTradesWhere(),
     FILTER_BY_MIN_TRADE_PRICE,
     FILTER_BY_MAX_TRADE_PRICE
   ])
@@ -156,7 +200,13 @@ function getOpenTradesCTE(filters: GetNFTsFilters): SQLStatement {
 }
 
 export function getLandsOnSaleQuery(filters: GetNFTsFilters) {
-  return getTradesCTE(filters)
+  // Only the category narrowing — deliberately NOT the whole filter set. `getTradesCTE` limits itself to
+  // one page when the sort is Recently Listed, which suits a caller that reads the trades directly, and is
+  // wrong here: this query UNIONs the trades with the on-chain orders and counts the union. Truncating one
+  // side left the other whole, so the total became "every order + one page of trades" and grew with the
+  // page size — measured on production, parcels on sale reported 72 at first=1, 81 at first=10 and 97 at
+  // first=48, against a real 194. Everything past the first page of trade-backed LAND was unreachable.
+  return getTradesCTE({ category: filters.category })
     .append(SQL`,`)
     .append(getOpenOrderNFTsCTE(filters))
     .append(getOpenTradesCTE(filters))
@@ -203,6 +253,13 @@ export function getLandsOnSaleQuery(filters: GetNFTsFilters) {
         .append(filters.minDistanceToPlaza ? SQL` AND nft.search_distance_to_plaza >= ${filters.minDistanceToPlaza}` : SQL``)
         .append(filters.maxDistanceToPlaza ? SQL` AND nft.search_distance_to_plaza <= ${filters.maxDistanceToPlaza}` : SQL``)
         .append(filters.adjacentToRoad ? SQL` AND nft.search_adjacent_to_road = true` : SQL``)
+        // The text search belongs HERE and nowhere else on this path. It was applied inside the
+        // on-chain-order CTE only, and the trades CTE has no nft to match against — so every trade-backed
+        // LAND sailed past any search term. Measured on production: 299 LAND on sale, of which 103 are
+        // order-backed and 196 trade-backed, and searching a string that matches nothing at all
+        // ("xyzzy") still returned exactly those 196. Applied over the union instead, where nft is joined,
+        // so both rails answer the same question.
+        .append(filters.search ? SQL` AND `.append(getLandSearchWhere('nft.search_text', filters.search)) : SQL``)
         .append(
           SQL`
           `
@@ -323,7 +380,9 @@ export function getAllLANDsQuery(filters: GetNFTsFilters) {
     FILTER_BY_IDS
   ]
 
-  return getTradesCTE(filters).append(
+  // Category only, for the reason spelled out in getLandsOnSaleQuery: a page-limited trades CTE would
+  // silently strip the listing off any LAND whose trade fell outside the first page.
+  return getTradesCTE({ category: filters.category }).append(
     SQL`
     , land_count AS (
       SELECT count(*) AS total_count
@@ -346,7 +405,7 @@ export function getAllLANDsQuery(filters: GetNFTsFilters) {
         `
           )
           .append(getWhereStatementFromFilters(topNFTsWhere))
-          .append(getNFTsSortBy(sortBy))
+          .append(getNFTsSortByOverNFTTable(sortBy))
           .append(filters.ids?.length ? SQL`` : getNFTLimitAndOffsetStatement(filters))
           .append(
             SQL`

@@ -1,13 +1,28 @@
 import { keccak256 } from 'ethers'
 import SQL, { SQLStatement } from 'sql-template-strings'
-import { TradeAsset, ListingStatus, TradeAssetType, TradeAssetWithBeneficiary, TradeCreation, TradeType, NFTFilters } from '@dcl/schemas'
-import { ContractName, getContract } from 'decentraland-transactions'
+import {
+  Network,
+  TradeAsset,
+  ListingStatus,
+  TradeAssetType,
+  TradeAssetWithBeneficiary,
+  TradeCreation,
+  TradeType,
+  NFTFilters
+} from '@dcl/schemas'
 import { MARKETPLACE_SQUID_SCHEMA } from '../../constants'
-import { getEthereumChainId, getPolygonChainId } from '../../logic/chainIds'
+import { TRADES_MV_NAME } from '../../logic/trades/materialized-view'
+import { squidTradesNetwork } from '../../logic/trades/squid'
+import { getDBNetworks } from '../../utils'
 
 export function getTradeAssetsWithValuesQuery(customWhere?: SQLStatement) {
+  // NOTE: select the trade asset's columns EXPLICITLY (never `ta.*`). `marketplace.trades` and
+  // `marketplace.trade_assets` both have `id` and `created_at` columns, so `SELECT t.*, ta.*` let
+  // `ta.id`/`ta.created_at` clobber `t.id`/`t.created_at` in the result row — making getTrade return
+  // the trade with its ASSET's id instead of the trade's own id (the asset mapping never reads either
+  // column, so listing only the fields it needs keeps the trade's id/created_at intact).
   return SQL`
-    SELECT t.*, ta.*, erc721.token_id, erc20.amount, item.item_id
+    SELECT t.*, ta.direction, ta.asset_type, ta.contract_address, ta.beneficiary, ta.extra, erc721.token_id, erc20.amount, item.item_id
     FROM marketplace.trades as t
     JOIN marketplace.trade_assets as ta ON t.id = ta.trade_id
     LEFT JOIN marketplace.trade_assets_erc721 as erc721 ON ta.id = erc721.asset_id
@@ -15,7 +30,7 @@ export function getTradeAssetsWithValuesQuery(customWhere?: SQLStatement) {
     LEFT JOIN marketplace.trade_assets_item as item ON ta.id = item.asset_id`.append(customWhere ? SQL` WHERE `.append(customWhere) : SQL``)
 }
 
-export function getInsertTradeQuery(trade: TradeCreation & { contract: string }, signer: string) {
+export function getInsertTradeQuery(trade: TradeCreation & { contract: string; tradeDigest: string | null }, signer: string) {
   return SQL`INSERT INTO marketplace.trades (
     chain_id,
     checks,
@@ -24,6 +39,7 @@ export function getInsertTradeQuery(trade: TradeCreation & { contract: string },
     network,
     signature,
     hashed_signature,
+    trade_digest,
     signer,
     type,
     contract
@@ -35,6 +51,7 @@ export function getInsertTradeQuery(trade: TradeCreation & { contract: string },
    ${trade.network},
    ${trade.signature},
    ${keccak256(trade.signature)},
+   ${trade.tradeDigest},
    ${signer.toLowerCase()},
    ${trade.type},
    ${trade.contract}
@@ -70,6 +87,7 @@ export function getInsertTradeAssetValueByTypeQuery(asset: TradeAsset | TradeAss
           ${asset.tokenId}
         ) RETURNING *;`
     case TradeAssetType.ERC20:
+    case TradeAssetType.USD_PEGGED_MANA:
       return SQL`INSERT INTO marketplace.trade_assets_erc20 (
         asset_id,
         amount
@@ -94,14 +112,14 @@ export function getTradeAssetsWithValuesByIdQuery(id: string) {
   return getTradeAssetsWithValuesQuery(SQL`t.id = ${id}`)
 }
 
-export function getTradesForTypeQuery(type: TradeType) {
-  const marketplacePolygon = getContract(ContractName.OffChainMarketplace, getPolygonChainId())
-  const marketplaceEthereum = getContract(ContractName.OffChainMarketplace, getEthereumChainId())
-  const marketplacePolygonV2 = getContract(ContractName.OffChainMarketplaceV2, getPolygonChainId())
-  const marketplaceEthereumV2 = getContract(ContractName.OffChainMarketplaceV2, getEthereumChainId())
-  // Important! This is handled as a string. If input values are later used in this query,
-  // they should be sanitized, or the query should be rewritten as an SQLStatement
-  return `
+// `scope` narrows the trades BEFORE the per-trade aggregation. A filter applied to the result instead runs
+// after every trade of the type has been joined and grouped, which is what made a single NFT's bids take 13 s.
+export function getTradesForTypeQuery(type: TradeType, scope?: SQLStatement): SQLStatement {
+  // Important! The text below is appended as raw SQL. If input values are later used in it, they must go
+  // through `scope` (or another SQLStatement), never be interpolated into the string.
+  return SQL``
+    .append(
+      `
     SELECT
       t.id,
       t.contract as trade_contract_address,
@@ -128,18 +146,21 @@ export function getTradesForTypeQuery(type: TradeType) {
         'nft_name', assets_with_values.nft_name
       )) as assets,
       CASE
-        WHEN COUNT(CASE WHEN trade_status.action = 'cancelled' THEN 1 END) > 0 THEN '${ListingStatus.CANCELLED}'
+        WHEN COUNT(CASE WHEN trade_status.action = 'cancelled' AND LOWER(trade_status.caller) = LOWER(t.signer) THEN 1 END) > 0 THEN '${
+          ListingStatus.CANCELLED
+        }'
         WHEN (
           (signer_signature_index.index IS NOT NULL AND signer_signature_index.index != (t.checks ->> 'signerSignatureIndex')::int)
           OR (signer_signature_index.index IS NULL AND (t.checks ->> 'signerSignatureIndex')::int != 0)
-          AND t.signer = trade_status.caller
         ) THEN '${ListingStatus.CANCELLED}'
         WHEN (t.expires_at < now()::timestamptz(3)) THEN '${ListingStatus.CANCELLED}'
         WHEN (
           (contract_signature_index.index IS NOT NULL AND contract_signature_index.index != (t.checks ->> 'contractSignatureIndex')::int)
           OR (contract_signature_index.index IS NULL AND (t.checks ->> 'contractSignatureIndex')::int != 0)
         ) THEN '${ListingStatus.CANCELLED}'
-        WHEN COUNT(CASE WHEN trade_status.action = 'executed' THEN 1 END) >= (t.checks ->> 'uses')::int then '${ListingStatus.SOLD}'
+        WHEN COUNT(DISTINCT trade_status.id) FILTER (WHERE trade_status.action = 'executed') >= (t.checks ->> 'uses')::int then '${
+          ListingStatus.SOLD
+        }'
       ELSE '${ListingStatus.OPEN}'
       END AS status
     FROM marketplace.trades as t
@@ -166,19 +187,85 @@ export function getTradesForTypeQuery(type: TradeType) {
       LEFT JOIN ${MARKETPLACE_SQUID_SCHEMA}.item as item ON (ta.contract_address = item.collection_id AND item_asset.item_id::numeric = item.blockchain_id)
       LEFT JOIN ${MARKETPLACE_SQUID_SCHEMA}.nft as nft ON (ta.contract_address = nft.contract_address AND erc721_asset.token_id::numeric = nft.token_id)
     ) as assets_with_values ON t.id = assets_with_values.trade_id
-    LEFT JOIN squid_trades.trade as trade_status ON trade_status.signature = t.hashed_signature
-    LEFT JOIN squid_trades.signature_index as signer_signature_index ON LOWER(signer_signature_index.address) = LOWER(t.signer)
-    LEFT JOIN (select * from squid_trades.signature_index signature_index where LOWER(signature_index.address) IN ('${marketplaceEthereum.address.toLowerCase()}','${marketplacePolygon.address.toLowerCase()}','${marketplaceEthereumV2.address.toLowerCase()}','${marketplacePolygonV2.address.toLowerCase()}')) as contract_signature_index ON t.network = contract_signature_index.network
-    WHERE t.type = '${type}'
-    GROUP BY t.id, t.created_at, t.network, t.chain_id, t.signer, t.checks, contract_signature_index.index, signer_signature_index.index, trade_status.caller
-  `
+    -- Matched on either identifier the marketplace versions use: V1/V2 key a cancellation on
+    -- keccak256(signature bytes), V3 on the trade's EIP-712 digest, and the indexer writes whichever one
+    -- applies into the signature column. ANY(ARRAY[...]) rather than an OR so the planner can still drive this off
+    -- the indexer's signature index; an OR degrades it to a bitmap scan, and COALESCE on both sides
+    -- defeats every index (measured: 163ms / 271ms / 702ms on 30k trades).
+    LEFT JOIN squid_trades.trade as trade_status
+      ON trade_status.signature = ANY(ARRAY[t.hashed_signature, t.trade_digest])
+    LEFT JOIN squid_trades.signature_index as signer_signature_index
+      ON signer_signature_index.address = LOWER(t.signer)
+      -- Also scoped to the trade's own marketplace: signerSignatureIndex is storage on each deployment.
+      AND signer_signature_index.contract = LOWER(t.contract)
+      AND signer_signature_index.network = ${squidTradesNetwork('t')}
+    -- Keyed by the trade's OWN marketplace, not just by network: each version keeps an independent
+    -- contractSignatureIndex, and a trade signed the value it read from the version it targets.
+    LEFT JOIN squid_trades.signature_index as contract_signature_index
+      ON contract_signature_index.address = LOWER(t.contract)
+      -- Exact on the row's whole identity (address + contract + network); see the materialized view.
+      AND contract_signature_index.contract = LOWER(t.contract)
+      -- The indexer spells Polygon POLYGON while trades.network holds @dcl/schemas' MATIC; a raw equality
+      -- never matches a Polygon trade. Same translation as ports/catalog/queries.ts.
+      AND contract_signature_index.network = ${squidTradesNetwork('t')}
+    WHERE t.type = '${type}'`
+    )
+    .append(scope ?? SQL``).append(`
+    /**
+     * NOT grouped by trade_status.caller.
+     *
+     * A trade has one row in squid_trades.trade per ON-CHAIN ACTION, and their callers differ — a
+     * cancellation is called by the signer, an execution by whoever bought (a contract, for a relayed or
+     * credits-funded purchase). Grouping by caller therefore split ONE trade into one group per caller,
+     * and the status CASE was then evaluated per group: the group holding the cancellation counted it and
+     * returned cancelled, while the group holding the execution counted no cancellation and fell through
+     * to open.
+     *
+     * That produced two contradictory rows for the same trade, and getOpenItemOrderQuery does
+     * WHERE status = 'open' LIMIT 1 — so any item whose order had been BOTH executed at least once and
+     * then cancelled became permanently unlistable, rejected with "There is already an open order for this
+     * Item". Both the Shop catalogue and the Builder correctly showed the item as not for sale, because
+     * getTradesForTypeQueryWithFilters (below) never grouped by caller, so nothing surfaced the phantom
+     * listing that was doing the blocking.
+     *
+     * caller was in the GROUP BY only because the CASE above referenced it; removing that reference is
+     * what allows this to group by the trade, which is the unit a status describes. It now matches the
+     * filtered query verbatim.
+     */
+    GROUP BY t.id, t.created_at, t.network, t.chain_id, t.signer, t.checks, contract_signature_index.index, signer_signature_index.index
+  `)
+}
+
+export function getOpenItemOrderQuery(contractAddress: string, itemId: string, network: string): SQLStatement {
+  return SQL`SELECT 1 FROM (`
+    .append(getTradesForTypeQuery(TradeType.PUBLIC_ITEM_ORDER))
+    .append(SQL`) AS item_order_trades WHERE item_order_trades.status = ${ListingStatus.OPEN}`)
+    .append(SQL` AND item_order_trades.network = ${network}`)
+    .append(SQL` AND (item_order_trades.assets -> 'sent' ->> 'contract_address') = ${contractAddress}`)
+    .append(SQL` AND (item_order_trades.assets -> 'sent' ->> 'item_id') = ${itemId}`)
+    .append(SQL` LIMIT 1`)
+}
+
+// Only whether the NFT is indexed: who owns it is checked on chain, since the index can trail a transfer.
+export function getIndexedNFTQuery(contractAddress: string, tokenId: string, network: Network): SQLStatement {
+  return SQL`SELECT 1 FROM `.append(MARKETPLACE_SQUID_SCHEMA).append(SQL`.nft
+    WHERE contract_address = ${contractAddress.toLowerCase()}
+      AND token_id = ${tokenId}::numeric
+      AND network = ANY(${getDBNetworks(network)})
+    LIMIT 1`)
+}
+
+export function getOpenNFTOrderQuery(contractAddress: string, tokenId: string, network: string): SQLStatement {
+  return SQL`SELECT 1 FROM (`
+    .append(getTradesForTypeQuery(TradeType.PUBLIC_NFT_ORDER))
+    .append(SQL`) AS nft_order_trades WHERE nft_order_trades.status = ${ListingStatus.OPEN}`)
+    .append(SQL` AND nft_order_trades.network = ${network}`)
+    .append(SQL` AND (nft_order_trades.assets -> 'sent' ->> 'contract_address') = ${contractAddress}`)
+    .append(SQL` AND (nft_order_trades.assets -> 'sent' ->> 'token_id') = ${tokenId}`)
+    .append(SQL` LIMIT 1`)
 }
 
 export function getTradesForTypeQueryWithFilters(type: TradeType, filters: NFTFilters & { nftIds?: string[] }) {
-  const marketplacePolygon = getContract(ContractName.OffChainMarketplace, getPolygonChainId())
-  const marketplaceEthereum = getContract(ContractName.OffChainMarketplace, getEthereumChainId())
-  const marketplacePolygonV2 = getContract(ContractName.OffChainMarketplaceV2, getPolygonChainId())
-  const marketplaceEthereumV2 = getContract(ContractName.OffChainMarketplaceV2, getEthereumChainId())
   return SQL`
     SELECT
       t.id,
@@ -205,7 +292,7 @@ export function getTradesForTypeQueryWithFilters(type: TradeType, filters: NFTFi
         'nft_name', assets_with_values.nft_name
       )) as assets,
       CASE
-        WHEN COUNT(CASE WHEN trade_status.action = 'cancelled' THEN 1 END) > 0 THEN 'cancelled'
+        WHEN COUNT(CASE WHEN trade_status.action = 'cancelled' AND LOWER(trade_status.caller) = LOWER(t.signer) THEN 1 END) > 0 THEN 'cancelled'
         WHEN (
           (signer_signature_index.index IS NOT NULL AND signer_signature_index.index != (t.checks ->> 'signerSignatureIndex')::int)
           OR (signer_signature_index.index IS NULL AND (t.checks ->> 'signerSignatureIndex')::int != 0)
@@ -215,7 +302,7 @@ export function getTradesForTypeQueryWithFilters(type: TradeType, filters: NFTFi
           (contract_signature_index.index IS NOT NULL AND contract_signature_index.index != (t.checks ->> 'contractSignatureIndex')::int)
           OR (contract_signature_index.index IS NULL AND (t.checks ->> 'contractSignatureIndex')::int != 0)
         ) THEN 'cancelled'
-        WHEN COUNT(CASE WHEN trade_status.action = 'executed' THEN 1 END) >= (t.checks ->> 'uses')::int then 'sold'
+        WHEN COUNT(DISTINCT trade_status.id) FILTER (WHERE trade_status.action = 'executed') >= (t.checks ->> 'uses')::int then 'sold'
       ELSE 'open'
       END AS status
     FROM marketplace.trades as t
@@ -251,28 +338,33 @@ export function getTradesForTypeQueryWithFilters(type: TradeType, filters: NFTFi
             .append(
               SQL`
     ) as assets_with_values ON t.id = assets_with_values.trade_id
-    LEFT JOIN squid_trades.trade as trade_status ON trade_status.signature = t.hashed_signature
-    LEFT JOIN squid_trades.signature_index as signer_signature_index ON LOWER(signer_signature_index.address) = LOWER(t.signer)
-    LEFT JOIN (select * from squid_trades.signature_index signature_index where LOWER(signature_index.address) IN ('`
-                .append(marketplaceEthereum.address.toLowerCase())
-                .append(SQL`','`)
-                .append(marketplaceEthereumV2.address.toLowerCase())
-                .append(SQL`','`)
-                .append(marketplacePolygon.address.toLowerCase())
-                .append(SQL`','`)
-                .append(marketplacePolygonV2.address.toLowerCase())
-                .append(SQL`')`)
-                .append(
-                  SQL`,'`.append(marketplacePolygon.address.toLowerCase()).append(
-                    SQL`')) as contract_signature_index ON t.network = contract_signature_index.network
+    -- Matched on either identifier the marketplace versions use: V1/V2 key a cancellation on
+    -- keccak256(signature bytes), V3 on the trade's EIP-712 digest, and the indexer writes whichever one
+    -- applies into the signature column. ANY(ARRAY[...]) rather than an OR so the planner can still drive this off
+    -- the indexer's signature index; an OR degrades it to a bitmap scan, and COALESCE on both sides
+    -- defeats every index (measured: 163ms / 271ms / 702ms on 30k trades).
+    LEFT JOIN squid_trades.trade as trade_status
+      ON trade_status.signature = ANY(ARRAY[t.hashed_signature, t.trade_digest])
+    LEFT JOIN squid_trades.signature_index as signer_signature_index
+      ON signer_signature_index.address = LOWER(t.signer)
+      -- Also scoped to the trade's own marketplace: signerSignatureIndex is storage on each deployment.
+      AND signer_signature_index.contract = LOWER(t.contract)
+      AND signer_signature_index.network = ${squidTradesNetwork('t')}
+    -- Keyed by the trade's OWN marketplace, not just by network: each version keeps an independent
+    -- contractSignatureIndex, and a trade signed the value it read from the version it targets.
+    LEFT JOIN squid_trades.signature_index as contract_signature_index
+      ON contract_signature_index.address = LOWER(t.contract)
+      -- Exact on the row's whole identity (address + contract + network); see the materialized view.
+      AND contract_signature_index.contract = LOWER(t.contract)
+      -- The indexer spells Polygon POLYGON while trades.network holds @dcl/schemas' MATIC; a raw equality
+      -- never matches a Polygon trade. Same translation as ports/catalog/queries.ts.
+      AND contract_signature_index.network = ${squidTradesNetwork('t')}
     WHERE t.type = '`
-                      .append(type)
-                      .append(
-                        SQL`'`.append(filters.owner ? SQL` AND t.signer = ${filters.owner.toLowerCase()}` : SQL``).append(SQL`
+                .append(type)
+                .append(
+                  SQL`'`.append(filters.owner ? SQL` AND t.signer = ${filters.owner.toLowerCase()}` : SQL``).append(SQL`
     GROUP BY t.id, t.created_at, t.network, t.chain_id, t.signer, t.checks, contract_signature_index.index, signer_signature_index.index
   `)
-                      )
-                  )
                 )
             )
         )
@@ -329,4 +421,29 @@ export function getTradesByAddressQuery(address: string, options: { limit: numbe
       OFFSET ${offset}
     )
     ORDER BY t.created_at DESC, ta.direction ASC`
+}
+
+// Resolves the item id of an ERC721 (secondary listing) asset. Uses the same join the trade queries and
+// the trades materialized view rely on: the squid `nft` table keyed by contract_address + token_id, from
+// which `item_blockchain_id` is the item id the NFT was minted from.
+export function getItemIdByTokenIdQuery(contractAddress: string, tokenId: string): SQLStatement {
+  return SQL`SELECT nft.item_blockchain_id::text AS item_id FROM `
+    .append(MARKETPLACE_SQUID_SCHEMA)
+    .append(SQL`.nft AS nft WHERE nft.contract_address = ${contractAddress.toLowerCase()} AND nft.token_id = ${tokenId}::numeric LIMIT 1`)
+}
+
+// Transition check for the "item went on sale" waitlist ping. Returns a row when the item already has
+// ANOTHER open listing (item or nft order) besides the just-created trade, meaning it was already on
+// sale and no ping is warranted. Reads the trades materialized view, which can be up to
+// TRADES_MV_REFRESH_INTERVAL_SECONDS (~30s) stale; the worst case is a duplicate ping, which the Shop
+// dedupes, so a slightly stale read is acceptable here.
+export function getOtherOpenListingForItemQuery(contractAddress: string, itemId: string, excludeTradeId: string): SQLStatement {
+  return SQL`SELECT 1 FROM marketplace.`.append(TRADES_MV_NAME).append(
+    SQL` WHERE status = 'open'
+      AND type IN ('public_item_order', 'public_nft_order')
+      AND sent_contract_address = ${contractAddress.toLowerCase()}
+      AND sent_item_id = ${itemId}
+      AND id <> ${excludeTradeId}
+      LIMIT 1`
+  )
 }

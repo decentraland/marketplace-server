@@ -14,6 +14,11 @@ DAPPS_PG_COMPONENT_PSQL_SCHEMA=marketplace
 DAPPS_READ_PG_COMPONENT_PSQL_CONNECTION_STRING=postgres://dapps_admin:dapps_password@localhost:5433/dapps_test
 DAPPS_READ_PG_COMPONENT_PSQL_SCHEMA=marketplace
 
+# The builder database as the TESTS reach it from the host (docker-compose publishes it on 5434). Distinct from
+# BUILDER_SERVER_DB_HOST, which is how the dapps Postgres reaches the same database over the compose network for
+# its foreign tables — a name the test process cannot resolve.
+BUILDER_TEST_DB_CONNECTION_STRING=postgres://builder_admin:builder_password@localhost:5434/builder
+
 # Snapshot Configuration
 SNAPSHOT_URL=https://score.snapshot.org/
 SNAPSHOT_NETWORK=11155111
@@ -44,3 +49,6 @@ MARKETPLACE_BASE_URL=https://decentraland.org/marketplace
 
 ETHEREUM_CHAIN_ID=1
 POLYGON_CHAIN_ID=137
+
+# Token for POST /v1/trades/materialized-view/recreate, exercised by the integration tests.
+MARKETPLACE_SERVER_TRADES_API_TOKEN=integration-test-token

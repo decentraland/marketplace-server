@@ -4,16 +4,24 @@ import { getNumberParameter, getParameter } from '../../logic/http'
 import { DBTrade } from '../../ports/trades'
 import {
   DuplicatedBidError,
+  InvalidCollectionItemCreatorError,
   InvalidECDSASignatureError,
   EventNotGeneratedError,
+  InvalidTradePriceAssetError,
   InvalidTradeSignatureError,
+  DeprecatedMarketplaceContractError,
   InvalidTradeSignerError,
+  InvalidOwnerError,
+  InvalidTradeNetworkError,
+  NFTNotIndexedError,
+  TradeChainNotServedError,
   InvalidTradeStructureError,
   TradeAlreadyExpiredError,
   TradeEffectiveAfterExpirationError,
   TradeNotFoundBySignatureError,
   TradeNotFoundError,
   DuplicateNFTOrderError,
+  DuplicateItemOrderError,
   InvalidEstateTrade,
   EstateContractNotFoundForChainId
 } from '../../ports/trades/errors'
@@ -77,8 +85,15 @@ export async function addTradeHandler(
       e instanceof TradeAlreadyExpiredError ||
       e instanceof TradeEffectiveAfterExpirationError ||
       e instanceof InvalidTradeStructureError ||
+      e instanceof InvalidTradePriceAssetError ||
+      e instanceof InvalidCollectionItemCreatorError ||
       e instanceof InvalidTradeSignatureError ||
+      e instanceof DeprecatedMarketplaceContractError ||
       e instanceof InvalidTradeSignerError ||
+      e instanceof InvalidOwnerError ||
+      e instanceof NFTNotIndexedError ||
+      e instanceof InvalidTradeNetworkError ||
+      e instanceof TradeChainNotServedError ||
       e instanceof InvalidECDSASignatureError ||
       e instanceof InvalidEstateTrade ||
       e instanceof EstateContractNotFoundForChainId
@@ -92,7 +107,7 @@ export async function addTradeHandler(
       }
     }
 
-    if (e instanceof DuplicatedBidError || e instanceof DuplicateNFTOrderError) {
+    if (e instanceof DuplicatedBidError || e instanceof DuplicateNFTOrderError || e instanceof DuplicateItemOrderError) {
       return {
         status: StatusCode.CONFLICT,
         body: {

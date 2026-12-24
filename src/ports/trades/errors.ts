@@ -18,6 +18,18 @@ export class InvalidTradeStructureError extends Error {
   }
 }
 
+export class InvalidTradePriceAssetError extends Error {
+  constructor() {
+    super('The price of a trade must be paid in MANA')
+  }
+}
+
+export class InvalidCollectionItemCreatorError extends Error {
+  constructor() {
+    super('The signer of a collection item order must be the creator of the item')
+  }
+}
+
 export class EstateContractNotFoundForChainId extends Error {
   constructor(public chainId: ChainId) {
     super(`Estate contract not found for chainId ${chainId}`)
@@ -36,6 +48,24 @@ export class InvalidTradeSignerError extends Error {
   }
 }
 
+export class NFTNotIndexedError extends Error {
+  constructor() {
+    super('The marketplace has not indexed this NFT on this network. If it was just minted, try again in a few minutes')
+  }
+}
+
+export class InvalidTradeNetworkError extends Error {
+  constructor() {
+    super('The trade network does not match its chain')
+  }
+}
+
+export class TradeChainNotServedError extends Error {
+  constructor() {
+    super('The trade chain is not the one this marketplace serves for its network')
+  }
+}
+
 export class InvalidTradeSignatureError extends Error {
   constructor() {
     super('Invalid signature')
@@ -45,6 +75,12 @@ export class InvalidTradeSignatureError extends Error {
 export class InvalidOwnerError extends Error {
   constructor() {
     super('Invalid owner')
+  }
+}
+
+export class DeprecatedMarketplaceContractError extends Error {
+  constructor(public contractName: string, public expectedContractName: string) {
+    super(`Trades signed on ${contractName} are no longer accepted, sign it on ${expectedContractName}`)
   }
 }
 
