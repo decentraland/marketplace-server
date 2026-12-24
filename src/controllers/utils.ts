@@ -1,4 +1,7 @@
-import { RequestError, rejectIfSigner, requireCanonicalField, requireSigner } from '@dcl/crypto-middleware'
+import { RequestError, rejectCanonicalField, rejectIfSigner, requireCanonicalField, requireSigner } from '@dcl/crypto-middleware'
+
+/** The intent the explorer auto-signs on every realm connect (the comms handshake). */
+const EXPLORER_COMMS_HANDSHAKE_INTENT = 'dcl:explorer:comms-handshake'
 
 /**
  * `@dcl/crypto-middleware` 6.0.0 stopped canonicalizing metadata: it now reaches the validator
@@ -7,10 +10,19 @@ import { RequestError, rejectIfSigner, requireCanonicalField, requireSigner } fr
  * of folding it, so the comparison that follows is meaningful. Nothing here rewrites what arrived.
  */
 const isNotKernelSceneSigner = rejectIfSigner('decentraland-kernel-scene')
+const isNotCommsHandshake = rejectCanonicalField('intent', EXPLORER_COMMS_HANDSHAKE_INTENT)
 
 export function validateNotKernelSceneSigner(metadata: Record<string, any> | undefined) {
   if (metadata && !isNotKernelSceneSigner(metadata)) {
     throw new RequestError('Invalid signer', 400)
+  }
+  // The explorer auto-signs the comms-handshake intent on every realm connect over a payload that
+  // binds neither host nor body. None of the routes guarded by this validator mints a comms
+  // credential, so refuse it (folding-safe). Routes on `validateAuthMetadata` are a separate gate
+  // and already refuse the handshake through their signer allowlist (it is signed as `dcl:explorer`),
+  // whether or not they also pin an intent.
+  if (metadata && !isNotCommsHandshake(metadata)) {
+    throw new RequestError('Invalid auth intent to perform this operation', 400)
   }
   return true
 }
